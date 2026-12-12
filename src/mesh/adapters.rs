@@ -242,8 +242,8 @@ fn parse_event_hash_hex(hash: &str) -> Result<[u8; 32], MeshContractError> {
     }
 
     let mut out = [0u8; 32];
-    for (index, chunk) in hash.as_bytes().chunks_exact(2).enumerate() {
-        let raw = std::str::from_utf8(chunk).map_err(|_| {
+    for (index, chunk) in hash.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+        let raw = std::str::from_utf8(chunk.as_slice()).map_err(|_| {
             MeshContractError::InvalidAcceptedEventHash {
                 event_hash: hash.to_string(),
             }

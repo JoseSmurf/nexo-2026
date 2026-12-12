@@ -87,12 +87,14 @@ pub struct SyncWindow {
     until_ts_ms: u64,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Deserialize)]
 struct SyncWindowSerdeShape {
     since_ts_ms: u64,
     until_ts_ms: u64,
 }
 
+#[allow(dead_code)]
 fn sync_window_validation_error_message(err: SyncWindowValidationError) -> String {
     match err {
         SyncWindowValidationError::SinceOutOfPersistableRange { value } => {

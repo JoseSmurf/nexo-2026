@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -9,7 +10,11 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(exe);
 
     const run_cmd = b.addRunArtifact(exe);
-    if (@hasField(std.Build, "args")) { if (b.args) |args| run_cmd.addArgs(args); }
+    if (comptime builtin.zig_version.minor >= 17) {
+        run_cmd.addPassthruArgs();
+    } else {
+        if (b.args) |args| run_cmd.addArgs(args);
+    }
 
     const run_step = b.step("run", "Run nexo-audit");
     run_step.dependOn(&run_cmd.step);

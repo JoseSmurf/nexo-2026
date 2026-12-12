@@ -361,10 +361,7 @@ impl AppState {
     pub fn from_env() -> Self {
         let path =
             std::env::var("NEXO_AUDIT_PATH").unwrap_or_else(|_| DEFAULT_AUDIT_PATH.to_string());
-        let retention = std::env::var("NEXO_AUDIT_RETENTION")
-            .ok()
-            .and_then(|v| v.parse::<usize>().ok())
-            .unwrap_or(DEFAULT_RETENTION);
+        let retention = env_num::<usize>("NEXO_AUDIT_RETENTION", DEFAULT_RETENTION);
         let bundle = load_secret_bundle_from_env().unwrap_or_else(|err| panic!("{err}"));
         let active_secret = load_required_secret(
             "NEXO_HMAC_SECRET",
@@ -398,37 +395,17 @@ impl AppState {
                 "NEXO_HMAC_KEY_ID_PREV must be different from NEXO_HMAC_KEY_ID."
             );
         }
-        let auth_window_ms = std::env::var("NEXO_TIMESTAMP_WINDOW_MS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .or_else(|| {
-                std::env::var("NEXO_AUTH_WINDOW_MS")
-                    .ok()
-                    .and_then(|v| v.parse::<u64>().ok())
-            })
+        let auth_window_ms = env_num_opt::<u64>("NEXO_TIMESTAMP_WINDOW_MS")
+            .or_else(|| env_num_opt::<u64>("NEXO_AUTH_WINDOW_MS"))
             .unwrap_or(DEFAULT_AUTH_WINDOW_MS);
-        let replay_ttl_ms = std::env::var("NEXO_REPLAY_TTL_MS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .unwrap_or(DEFAULT_REPLAY_TTL_MS);
-        let replay_max_keys = std::env::var("NEXO_REPLAY_MAX_KEYS")
-            .ok()
-            .and_then(|v| v.parse::<usize>().ok())
-            .unwrap_or(DEFAULT_REPLAY_MAX_KEYS);
+        let replay_ttl_ms = env_num::<u64>("NEXO_REPLAY_TTL_MS", DEFAULT_REPLAY_TTL_MS);
+        let replay_max_keys = env_num::<usize>("NEXO_REPLAY_MAX_KEYS", DEFAULT_REPLAY_MAX_KEYS);
         let require_audit_preflight = env_bool("NEXO_REQUIRE_AUDIT_PREFLIGHT", false);
         let require_persistent_replay = env_bool("NEXO_REQUIRE_PERSISTENT_REPLAY", false);
-        let rate_limit_window_ms = std::env::var("NEXO_RATE_LIMIT_WINDOW_MS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .unwrap_or(DEFAULT_RATE_LIMIT_WINDOW_MS);
-        let rate_limit_ip = std::env::var("NEXO_RATE_LIMIT_IP")
-            .ok()
-            .and_then(|v| v.parse::<u32>().ok())
-            .unwrap_or(DEFAULT_RATE_LIMIT_IP);
-        let rate_limit_user = std::env::var("NEXO_RATE_LIMIT_USER")
-            .ok()
-            .and_then(|v| v.parse::<u32>().ok())
-            .unwrap_or(DEFAULT_RATE_LIMIT_USER);
+        let rate_limit_window_ms =
+            env_num::<u64>("NEXO_RATE_LIMIT_WINDOW_MS", DEFAULT_RATE_LIMIT_WINDOW_MS);
+        let rate_limit_ip = env_num::<u32>("NEXO_RATE_LIMIT_IP", DEFAULT_RATE_LIMIT_IP);
+        let rate_limit_user = env_num::<u32>("NEXO_RATE_LIMIT_USER", DEFAULT_RATE_LIMIT_USER);
         let trust_proxy_headers = env_bool("NEXO_TRUST_PROXY_HEADERS", false);
         let mtls = load_mtls_config_from_env();
         let client_sig = load_client_signature_config_from_env();
@@ -436,15 +413,13 @@ impl AppState {
         let redis_guard = load_redis_guard_from_env();
         validate_persistent_replay_requirement(require_persistent_replay, redis_guard.is_some())
             .unwrap_or_else(|msg| panic!("{msg}"));
-        let redis_op_timeout_ms = std::env::var("NEXO_REDIS_OP_TIMEOUT_MS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .unwrap_or(DEFAULT_REDIS_OP_TIMEOUT_MS);
+        let redis_op_timeout_ms =
+            env_num::<u64>("NEXO_REDIS_OP_TIMEOUT_MS", DEFAULT_REDIS_OP_TIMEOUT_MS);
         let security_level = SecurityLevel::from_env();
-        let high_threshold_cents = std::env::var("NEXO_AUDIT_HIGH_THRESHOLD_CENTS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .unwrap_or(DEFAULT_HIGH_THRESHOLD_CENTS);
+        let high_threshold_cents = env_num::<u64>(
+            "NEXO_AUDIT_HIGH_THRESHOLD_CENTS",
+            DEFAULT_HIGH_THRESHOLD_CENTS,
+        );
         let shake_bits = load_shake_bits(DEFAULT_SHAKE_BITS);
         let sha3_shadow_enabled = env_bool("NEXO_SHA3_SHADOW_ENABLED", DEFAULT_SHA3_SHADOW_ENABLED);
         let admin_api_enabled = env_bool("NEXO_ADMIN_API_ENABLED", DEFAULT_ADMIN_API_ENABLED);
@@ -640,6 +615,26 @@ fn env_bool(key: &str, default: bool) -> bool {
     }
 }
 
+fn parse_env_num<T: std::str::FromStr>(value: &str) -> Option<T> {
+    value.trim().parse::<T>().ok()
+}
+
+fn env_num_opt<T: std::str::FromStr>(key: &str) -> Option<T> {
+    match std::env::var(key) {
+        Ok(v) => Some(parse_env_num::<T>(&v).unwrap_or_else(|| {
+            // Fail closed at startup: a typo in a numeric security knob
+            // (auth window, replay TTL, rate limit) must not silently fall
+            // back to a default the operator did not choose.
+            panic!("{key} must be a valid number")
+        })),
+        Err(_) => None,
+    }
+}
+
+fn env_num<T: std::str::FromStr>(key: &str, default: T) -> T {
+    env_num_opt::<T>(key).unwrap_or(default)
+}
+
 fn apply_audit_preflight_requirement(
     audit_store: &AuditStore,
     require_audit_preflight: bool,
@@ -760,10 +755,7 @@ fn load_vault_bundle_from_env() -> SecretBundle {
     let mount = std::env::var("NEXO_VAULT_MOUNT").unwrap_or_else(|_| "secret".to_string());
     let path = std::env::var("NEXO_VAULT_PATH")
         .expect("NEXO_VAULT_PATH is required when NEXO_SECRET_PROVIDER=vault");
-    let timeout_ms = std::env::var("NEXO_VAULT_TIMEOUT_MS")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(DEFAULT_VAULT_TIMEOUT_MS);
+    let timeout_ms = env_num::<u64>("NEXO_VAULT_TIMEOUT_MS", DEFAULT_VAULT_TIMEOUT_MS);
     let field_active_secret =
         std::env::var("NEXO_VAULT_FIELD_ACTIVE_SECRET").unwrap_or_else(|_| "hmac_secret".into());
     let field_prev_secret =
@@ -811,10 +803,7 @@ fn load_vault_bundle_from_env() -> SecretBundle {
 fn load_azure_bundle_from_env() -> SecretBundle {
     let vault_url = std::env::var("NEXO_AZURE_VAULT_URL")
         .expect("NEXO_AZURE_VAULT_URL is required when NEXO_SECRET_PROVIDER=azure");
-    let timeout_ms = std::env::var("NEXO_AZURE_TIMEOUT_MS")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(DEFAULT_AZURE_TIMEOUT_MS);
+    let timeout_ms = env_num::<u64>("NEXO_AZURE_TIMEOUT_MS", DEFAULT_AZURE_TIMEOUT_MS);
     let api_version = std::env::var("NEXO_AZURE_API_VERSION")
         .unwrap_or_else(|_| DEFAULT_AZURE_API_VERSION.to_string());
 
@@ -996,10 +985,7 @@ fn fetch_azure_secret_optional(
 fn load_gcp_bundle_from_env() -> SecretBundle {
     let project_id = std::env::var("NEXO_GCP_PROJECT_ID")
         .expect("NEXO_GCP_PROJECT_ID is required when NEXO_SECRET_PROVIDER=gcp");
-    let timeout_ms = std::env::var("NEXO_GCP_TIMEOUT_MS")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(DEFAULT_GCP_TIMEOUT_MS);
+    let timeout_ms = env_num::<u64>("NEXO_GCP_TIMEOUT_MS", DEFAULT_GCP_TIMEOUT_MS);
     let active_name = std::env::var("NEXO_GCP_SECRET_ACTIVE")
         .unwrap_or_else(|_| "nexo-hmac-secret-active".into());
     let prev_name =
@@ -1043,10 +1029,10 @@ fn load_aws_bundle_from_env() -> SecretBundle {
         std::env::var("NEXO_AWS_FIELD_ACTIVE_KEY_ID").unwrap_or_else(|_| "hmac_key_id".into());
     let field_prev_key_id =
         std::env::var("NEXO_AWS_FIELD_PREV_KEY_ID").unwrap_or_else(|_| "hmac_key_id_prev".into());
-    let timeout_ms = std::env::var("NEXO_AWS_RUNTIME_TIMEOUT_MS")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(DEFAULT_AWS_RUNTIME_TIMEOUT_MS);
+    let timeout_ms = env_num::<u64>(
+        "NEXO_AWS_RUNTIME_TIMEOUT_MS",
+        DEFAULT_AWS_RUNTIME_TIMEOUT_MS,
+    );
 
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -2100,7 +2086,6 @@ pub fn now_utc_ms() -> u64 {
 mod tests {
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
-    use base64::Engine as _;
     use ed25519_dalek::{Signer, SigningKey};
     use http_body_util::BodyExt;
     use serde_json::Value;
@@ -2602,6 +2587,23 @@ mod tests {
         for value in ["treu", "enabled", "", "2"] {
             assert_eq!(parse_env_bool(value), None, "{value}");
         }
+    }
+
+    #[test]
+    fn parse_env_num_accepts_numbers_and_rejects_typos() {
+        assert_eq!(parse_env_num::<u64>("30000"), Some(30000));
+        assert_eq!(parse_env_num::<u32>(" 120 "), Some(120));
+        assert_eq!(parse_env_num::<usize>("0"), Some(0));
+        for value in ["30s", "1o0", "", "-1", "1.5", "99999999999999999999999"] {
+            assert_eq!(parse_env_num::<u64>(value), None, "{value}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "NEXO_TEST_NUM_TYPO must be a valid number")]
+    fn env_num_opt_panics_on_typo_instead_of_using_default() {
+        std::env::set_var("NEXO_TEST_NUM_TYPO", "30s");
+        let _ = env_num::<u64>("NEXO_TEST_NUM_TYPO", 30000);
     }
 
     #[cfg(feature = "network")]
