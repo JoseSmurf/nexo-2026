@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "network")]
 pub mod ai;
 pub mod analyzer;
+#[cfg(feature = "server")]
 pub mod api;
 pub mod audit;
 pub mod audit_store;

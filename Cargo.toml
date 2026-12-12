@@ -12,10 +12,28 @@ name = "syntax_engine"
 path = "src/lib.rs"
 
 [features]
-default = []
-network = ["dep:rusqlite"]
+default = ["server"]
+# Embeddable proof core: build with --no-default-features to compile only
+# engine/audit/profile/message/orchestrator/transport (serde, blake3, sha3,
+# ed25519, uuid, anyhow). The heavy edge (HTTP API, AWS, Redis, reqwest)
+# lives behind `server`, on by default so CI and production are unchanged.
+server = [
+    "dep:axum",
+    "dep:tokio",
+    "dep:tracing",
+    "dep:tracing-subscriber",
+    "dep:tower",
+    "dep:tower-http",
+    "dep:dashmap",
+    "dep:reqwest",
+    "dep:base64",
+    "dep:aws-config",
+    "dep:aws-sdk-secretsmanager",
+    "dep:redis",
+]
+network = ["server", "dep:rusqlite", "dep:getrandom"]
 julia = []
-crypto = ["dep:chacha20poly1305", "dep:hex"]
+crypto = ["dep:chacha20poly1305", "dep:hex", "dep:getrandom"]
 devtools = []
 
 [dependencies]
@@ -23,23 +41,23 @@ anyhow = "1"
 serde = { version = "1.0", features = ["derive"] }
 blake3 = "1.5"
 sha3 = "0.10"
-axum = "0.8"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }
+axum = { version = "0.8", optional = true }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] , optional = true }
 serde_json = "1.0"
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter", "json"] }
+tracing = { version = "0.1", optional = true }
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter", "json"] , optional = true }
 uuid = { version = "1", features = ["v4", "serde"] }
-tower = { version = "0.5", features = ["util"] }
-tower-http = { version = "0.6", features = ["fs", "cors"] }
-dashmap = "6.1"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
-base64 = "0.22"
-aws-config = { version = "1.8", default-features = false, features = ["rustls"] }
-aws-sdk-secretsmanager = { version = "1.95", default-features = false, features = ["default-https-client"] }
+tower = { version = "0.5", features = ["util"] , optional = true }
+tower-http = { version = "0.6", features = ["fs", "cors"] , optional = true }
+dashmap = { version = "6.1", optional = true }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] , optional = true }
+base64 = { version = "0.22", optional = true }
+aws-config = { version = "1.8", default-features = false, features = ["rustls"] , optional = true }
+aws-sdk-secretsmanager = { version = "1.95", default-features = false, features = ["default-https-client"] , optional = true }
 ed25519-dalek = "3"
-redis = { version = "0.32", features = ["aio", "tokio-comp"] }
+redis = { version = "0.32", features = ["aio", "tokio-comp"] , optional = true }
 rusqlite = { version = "0.32", optional = true, features = ["bundled"] }
-getrandom = "0.2"
+getrandom = { version = "0.2", optional = true }
 chacha20poly1305 = { version = "0.10", optional = true }
 hex = { version = "0.4", optional = true }
 
@@ -54,10 +72,12 @@ harness = false
 [[bench]]
 name = "http_bench"
 harness = false
+required-features = ["server"]
 
 [[bench]]
 name = "security_bench"
 harness = false
+required-features = ["server"]
 
 [[bin]]
 name = "trust_core_validate"
@@ -68,3 +88,28 @@ required-features = ["devtools"]
 opt-level = 3
 lto = true
 codegen-units = 1
+
+[[bin]]
+name = "syntax-engine"
+path = "src/main.rs"
+required-features = ["server"]
+
+[[bin]]
+name = "client_pubkey"
+required-features = ["server"]
+
+[[bin]]
+name = "load_test"
+required-features = ["server"]
+
+[[bin]]
+name = "perf_budget"
+required-features = ["server"]
+
+[[bin]]
+name = "sign_client_request"
+required-features = ["server"]
+
+[[bin]]
+name = "sign_request"
+required-features = ["server"]

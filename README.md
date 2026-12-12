@@ -406,6 +406,25 @@ Operationally, listener paths must:
   - bounded peer count,
   - bounded known relay count.
 
+## Embeddable proof core
+
+The deterministic proof core (engine, audit, profile, message, orchestrator,
+transport) compiles without the HTTP/AWS/Redis edge:
+
+```toml
+syntax-engine = { git = "https://github.com/JoseSmurf/nexo-2026", default-features = false }
+```
+
+```bash
+cargo test --lib --no-default-features
+```
+
+That build carries only anyhow, serde, serde_json, blake3, sha3,
+ed25519-dalek and uuid as direct dependencies. The `server` feature (on by
+default) adds the API edge: axum, tokio, tower, dashmap, reqwest, base64,
+AWS Secrets Manager, Redis and tracing. Production and CI use the default
+build unchanged.
+
 ## Testing commands
 
 ```bash
