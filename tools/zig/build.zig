@@ -9,7 +9,7 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(exe);
 
     const run_cmd = b.addRunArtifact(exe);
-    if (b.args) |args| run_cmd.addArgs(args);
+    if (@hasField(std.Build, "args")) { if (b.args) |args| run_cmd.addArgs(args); }
 
     const run_step = b.step("run", "Run nexo-audit");
     run_step.dependOn(&run_cmd.step);
