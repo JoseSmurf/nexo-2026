@@ -61,7 +61,7 @@ signed request -> deterministic evaluate -> final_decision -> trace -> audit art
 | `POST /evaluate` | Code + docs | HMAC/key id/timestamp/request id/replay/rate-limit/audit append | Central signed decision endpoint | Public-capable with strict controls | TLS/edge controls, signed-client discipline, replay posture, rate limit, audit fail-closed behavior. |
 | `GET /healthz` | Code + docs | None | Shallow liveness only | Internal-only or load-balancer-only | Not security proof, not audit readiness, not verifier proof. |
 | `GET /readyz` | Code + docs | None | Runtime readiness only | Internal-only | Not offline artifact verification. |
-| `GET /api/state` | Code + docs | None | Informational/windowed state | Internal-only | Unauthenticated today; not authority or audit proof. |
+| `GET /api/state` | Code + docs | Loopback peer or admin bearer token | Informational/windowed state | Internal-only | Code-enforced local-only/admin gate; not authority or audit proof. |
 | `POST /api/chat/send` | Code + docs | Loopback peer check | Non-authoritative local UI support | Loopback-only | JSON-gated, bounded, not signed/replayed like `/evaluate`, not public-proxy safe. |
 | `/audit/recent` | Code + docs | Admin API enabled + bearer token | Admin triage signal | Admin-only | Disabled by default; not a replacement for offline verification. |
 | `/security/status` | Code + docs | Admin API enabled + bearer token | Admin security signal | Admin-only | Disabled by default; operational signal only. |
@@ -105,7 +105,7 @@ Both endpoints should be internal-only or load-balancer-only in hostile deployme
 
 ## `/api/state`
 
-`GET /api/state` exists today as unauthenticated informational/windowed state.
+`GET /api/state` is informational/windowed state behind a code-enforced gate: loopback callers (local UI, Julia observer) or a valid admin bearer token pass; other callers receive `403`. Missing peer information fails closed.
 
 It is not:
 
@@ -119,7 +119,7 @@ Hostile deployments should not expose `/api/state` publicly by default.
 Public Exposure Policy v1 classifies it as internal-only.
 In hostile mode (`ELEVATED`/`INCIDENT`), `/api/state` is fail-closed by default and returns `503` unless `NEXO_EXPOSE_API_STATE=true` is explicitly set.
 
-Open decision: a future hostile profile may admin-gate `/api/state`, or the project may keep it internal-only by deployment policy.
+The internal-only classification is enforced in code, not only by deployment policy. Hostile mode still returns `503` unless `NEXO_EXPOSE_API_STATE=true` is explicitly set, and the loopback/admin gate applies on top of that.
 
 ## Chat and UI Support Surfaces
 
@@ -231,17 +231,14 @@ This policy does not claim:
 
 ## Known Limits
 
-- Accidental public exposure of `/api/state` remains a deployment risk.
 - Broad default bind behavior requires explicit deployment controls.
 - Ruby UI demo routes are not public-safe.
 - Relay/P2P exposure needs a separate policy.
 - Dedicated `429` rate-limit testing is still pending.
 - Stable Redis failure integration coverage remains limited.
-- Policy-level enforcement that `/api/state` is internal-only is not yet coded.
 
 ## vNext / Open Decisions
 
-- Decide whether `/api/state` should become admin-gated in hostile profile.
 - Add dedicated `429` rate-limit tests.
 - Add stable Redis failure-mode integration tests if acceptable.
 - Decide whether Rust API should default to loopback in hostile deployments.

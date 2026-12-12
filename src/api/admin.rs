@@ -125,7 +125,7 @@ pub(super) async fn security_status_handler(
         .into_response()
 }
 
-fn is_valid_admin_bearer_token(state: &AppState, headers: &HeaderMap) -> bool {
+pub(super) fn is_valid_admin_bearer_token(state: &AppState, headers: &HeaderMap) -> bool {
     let auth_count = headers.get_all(HEADER_AUTHORIZATION).iter().count();
     if auth_count != 1 {
         return false;
@@ -139,5 +139,13 @@ fn is_valid_admin_bearer_token(state: &AppState, headers: &HeaderMap) -> bool {
     let Some(provided) = raw.strip_prefix("Bearer ") else {
         return false;
     };
-    provided == expected
+    // Compare digests so the check does not leak token length or prefix
+    // through early exit.
+    let provided_digest = blake3::hash(provided.as_bytes());
+    let expected_digest = blake3::hash(expected.as_bytes());
+    let mut diff = 0u8;
+    for i in 0..32 {
+        diff |= provided_digest.as_bytes()[i] ^ expected_digest.as_bytes()[i];
+    }
+    diff == 0
 }

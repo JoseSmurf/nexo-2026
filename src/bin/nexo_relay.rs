@@ -4,7 +4,7 @@ use std::sync::Arc;
 #[cfg(feature = "network")]
 use axum::{
     extract::{Query, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
 };
@@ -26,19 +26,73 @@ use syntax_engine::relay_client::signed_event_from_json_value;
 #[cfg(all(feature = "network", test))]
 use syntax_engine::relay_client::signed_event_to_json_value;
 
+/// Hard cap on items per push, mirroring the pull limit: one request
+/// must not be able to stuff unbounded rows into the relay.
+#[cfg(feature = "network")]
+const MAX_PUSH_ITEMS: usize = 200;
+
 #[cfg(feature = "network")]
 #[derive(Clone)]
 struct RelayState {
     db_path: Arc<String>,
+    /// Bearer token required on /push and /pull when set. Mandatory
+    /// for non-loopback binds (enforced at startup); optional on
+    /// loopback so local demos keep working.
+    token: Option<Arc<String>>,
 }
 
 #[cfg(feature = "network")]
 impl RelayState {
+    #[cfg(test)]
     fn new(db_path: String) -> Self {
+        Self::with_token(db_path, None)
+    }
+
+    fn with_token(db_path: String, token: Option<String>) -> Self {
         Self {
             db_path: Arc::new(db_path),
+            token: token.map(Arc::new),
         }
     }
+}
+
+/// Fail closed on exposure: a relay bound beyond loopback without a
+/// token would accept and serve signed-event history to anyone.
+#[cfg(feature = "network")]
+fn validate_bind_auth(bind: &str, token: Option<&str>) -> Result<(), String> {
+    let addr: std::net::SocketAddr = bind
+        .parse()
+        .map_err(|_| format!("invalid --bind socket addr: {bind}"))?;
+    let has_token = token.is_some_and(|t| !t.trim().is_empty());
+    if !addr.ip().is_loopback() && !has_token {
+        return Err("refusing non-loopback relay bind without NEXO_RELAY_TOKEN set".to_string());
+    }
+    Ok(())
+}
+
+#[cfg(feature = "network")]
+fn is_authorized(state: &RelayState, headers: &HeaderMap) -> bool {
+    let Some(expected) = state.token.as_deref() else {
+        return true;
+    };
+    let mut values = headers.get_all("authorization").iter();
+    let (Some(raw), None) = (values.next(), values.next()) else {
+        return false;
+    };
+    let Ok(raw) = raw.to_str() else {
+        return false;
+    };
+    let Some(provided) = raw.strip_prefix("Bearer ") else {
+        return false;
+    };
+    // Digest compare: no length/prefix leak through early exit.
+    let provided_digest = blake3::hash(provided.as_bytes());
+    let expected_digest = blake3::hash(expected.as_bytes());
+    let mut diff = 0u8;
+    for i in 0..32 {
+        diff |= provided_digest.as_bytes()[i] ^ expected_digest.as_bytes()[i];
+    }
+    diff == 0
 }
 
 #[cfg(feature = "network")]
@@ -96,6 +150,15 @@ async fn main() {
         }
     };
 
+    let token = std::env::var("NEXO_RELAY_TOKEN")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+    if let Err(e) = validate_bind_auth(&cfg.bind, token.as_deref()) {
+        eprintln!("{e}");
+        std::process::exit(2);
+    }
+
     let listener = match tokio::net::TcpListener::bind(&cfg.bind).await {
         Ok(v) => v,
         Err(e) => {
@@ -109,7 +172,7 @@ async fn main() {
         .unwrap_or_else(|_| cfg.bind.clone());
     println!("nexo_relay listening on http://{local} db={}", cfg.db);
 
-    let state = RelayState::new(cfg.db);
+    let state = RelayState::with_token(cfg.db, token);
     if let Err(e) = axum::serve(listener, app(state)).await {
         eprintln!("server error: {e}");
         std::process::exit(2);
@@ -174,8 +237,12 @@ fn app(state: RelayState) -> Router {
 #[cfg(feature = "network")]
 async fn push_handler(
     State(state): State<RelayState>,
+    headers: HeaderMap,
     Json(req): Json<PushRequest>,
 ) -> Result<Json<PushResponse>, StatusCode> {
+    if !is_authorized(&state, &headers) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
     let db_path = state.db_path.as_ref().clone();
     let items = req.items;
     let outcome = tokio::task::spawn_blocking(move || push_items(&db_path, items))
@@ -197,8 +264,12 @@ async fn push_handler(
 #[cfg(feature = "network")]
 async fn pull_handler(
     State(state): State<RelayState>,
+    headers: HeaderMap,
     Query(query): Query<PullQuery>,
 ) -> Result<Json<PullResponse>, StatusCode> {
+    if !is_authorized(&state, &headers) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
     let db_path = state.db_path.as_ref().clone();
     let since_ms = query.since_ms.unwrap_or(0);
     let limit = query.limit.unwrap_or(200).clamp(1, 200);
@@ -220,6 +291,12 @@ async fn pull_handler(
 
 #[cfg(feature = "network")]
 fn push_items(db_path: &str, items: Vec<Value>) -> Result<PushResponse, RelayError> {
+    if items.len() > MAX_PUSH_ITEMS {
+        return Err(RelayError::BadRequest(format!(
+            "too many items: {} > {MAX_PUSH_ITEMS}",
+            items.len()
+        )));
+    }
     let mut conn = Connection::open(db_path)
         .map_err(|e| RelayError::Internal(format!("db open failed: {e}")))?;
     init_relay_schema(&conn)?;
@@ -584,6 +661,75 @@ mod tests {
             validate_and_event_hash(&late).expect("orig hash 2")
         );
 
+        let _ = fs::remove_file(db_path);
+    }
+
+
+    #[test]
+    fn relay_refuses_non_loopback_bind_without_token() {
+        assert!(validate_bind_auth("127.0.0.1:9100", None).is_ok());
+        assert!(validate_bind_auth("0.0.0.0:9100", None).is_err());
+        assert!(validate_bind_auth("0.0.0.0:9100", Some("  ")).is_err());
+        assert!(validate_bind_auth("0.0.0.0:9100", Some("segredo")).is_ok());
+        assert!(validate_bind_auth("not-an-addr", Some("segredo")).is_err());
+    }
+
+    #[test]
+    fn relay_push_rejects_more_than_max_items() {
+        let db_path = temp_db_path("nexo_relay_too_many");
+        let items: Vec<Value> = (0..=MAX_PUSH_ITEMS).map(|_| json!({})).collect();
+        match push_items(db_path.to_str().expect("db path"), items) {
+            Err(RelayError::BadRequest(msg)) => assert!(msg.starts_with("too many items")),
+            other => panic!("expected too-many-items rejection, got {other:?}"),
+        }
+        let _ = fs::remove_file(db_path);
+    }
+
+    #[tokio::test]
+    async fn relay_with_token_rejects_unauthenticated_push_and_pull() {
+        let db_path = temp_db_path("nexo_relay_auth");
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let app = app(RelayState::with_token(
+            db_path.to_str().expect("db path").to_string(),
+            Some("segredo".to_string()),
+        ));
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let client = Client::new();
+        let base = format!("http://{}", addr);
+
+        let no_auth_pull = client.get(format!("{base}/pull")).send().await.expect("pull");
+        assert_eq!(no_auth_pull.status(), StatusCode::UNAUTHORIZED);
+
+        let no_auth_push = client
+            .post(format!("{base}/push"))
+            .json(&json!({ "items": [] }))
+            .send()
+            .await
+            .expect("push");
+        assert_eq!(no_auth_push.status(), StatusCode::UNAUTHORIZED);
+
+        let wrong = client
+            .get(format!("{base}/pull"))
+            .bearer_auth("errado")
+            .send()
+            .await
+            .expect("pull wrong token");
+        assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+
+        let ok_pull = client
+            .get(format!("{base}/pull"))
+            .bearer_auth("segredo")
+            .send()
+            .await
+            .expect("pull with token");
+        assert_eq!(ok_pull.status(), StatusCode::OK);
+
+        server.abort();
+        let _ = server.await;
         let _ = fs::remove_file(db_path);
     }
 

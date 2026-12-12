@@ -292,7 +292,7 @@ pub async fn run_listen(args: ListenArgs) -> Result<(), String> {
 
     loop {
         let (frame, from) = node
-            .recv_frame()
+            .recv_valid_frame()
             .await
             .map_err(|e| format!("recv failed: {e}"))?;
         let decoded = match frame {
@@ -319,6 +319,10 @@ pub async fn run_listen(args: ListenArgs) -> Result<(), String> {
             UdpFrame::Here(_) => continue,
             UdpFrame::SyncItem(_) => continue,
             UdpFrame::SyncRequest(req) => {
+                if !sync_request_allowed(from, shared_key) {
+                    println!("sync_request_rejected from={from}");
+                    continue;
+                }
                 let items = store
                     .messages_since(req.since_ts_ms, 200)
                     .map_err(|e| format!("messages_since failed: {e}"))?;
@@ -515,7 +519,7 @@ pub async fn run_chat(args: ChatArgs) -> Result<(), String> {
         let mut known_peers: BTreeSet<SocketAddr> = BTreeSet::new();
         loop {
             let (frame, from) = node
-                .recv_frame()
+                .recv_valid_frame()
                 .await
                 .map_err(|e| format!("recv failed: {e}"))?;
             let decoded = match frame {
@@ -542,6 +546,10 @@ pub async fn run_chat(args: ChatArgs) -> Result<(), String> {
                 UdpFrame::Here(_) => continue,
                 UdpFrame::SyncItem(_) => continue,
                 UdpFrame::SyncRequest(req) => {
+                    if !sync_request_allowed(from, shared_key) {
+                        println!("sync_request_rejected from={from}");
+                        continue;
+                    }
                     let items = store
                         .messages_since(req.since_ts_ms, 200)
                         .map_err(|e| format!("messages_since failed: {e}"))?;
@@ -1300,6 +1308,7 @@ async fn run_sync_inner(
         let recv = timeout(Duration::from_millis(timeout_ms), node.recv_frame()).await;
         let (frame, _from) = match recv {
             Ok(Ok(v)) => v,
+            Ok(Err(e)) if e.kind() == std::io::ErrorKind::InvalidData => continue,
             Ok(Err(e)) => return Err(format!("sync recv failed: {e}")),
             Err(_) => break,
         };
@@ -1320,6 +1329,15 @@ async fn run_sync_inner(
         }
     }
     Ok(synced)
+}
+
+/// Who may pull history over UDP sync. The request itself carries no
+/// authentication, so fail closed: loopback peers (local sync, tests)
+/// always pass; remote peers only when crypto is on, because then the
+/// sync items leave encrypted under the shared key instead of leaking
+/// plaintext history to anyone who sends 9 bytes.
+fn sync_request_allowed(from: SocketAddr, shared_key: Option<[u8; 32]>) -> bool {
+    from.ip().is_loopback() || shared_key.is_some()
 }
 
 fn resolve_shared_key(
@@ -1663,6 +1681,18 @@ mod tests {
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
     use tokio::time::{sleep, Duration};
+
+    #[test]
+    fn sync_request_gate_fails_closed_for_remote_plaintext() {
+        let loopback: SocketAddr = "127.0.0.1:9001".parse().expect("loopback");
+        let remote: SocketAddr = "203.0.113.10:9001".parse().expect("remote");
+        // Local sync keeps working without crypto.
+        assert!(sync_request_allowed(loopback, None));
+        // Remote history pull without crypto is refused.
+        assert!(!sync_request_allowed(remote, None));
+        // With crypto on, items leave encrypted, so remote sync is allowed.
+        assert!(sync_request_allowed(remote, Some([7u8; 32])));
+    }
 
     #[test]
     fn chat_input_over_32_bytes_is_rejected() {

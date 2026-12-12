@@ -233,13 +233,24 @@ pub fn clamp_pull_limit(limit: usize) -> usize {
     limit.clamp(1, 200)
 }
 
+fn relay_token() -> Option<String> {
+    std::env::var("NEXO_RELAY_TOKEN")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
 pub async fn push_items(relay_url: &str, items: &[SignedEvent]) -> Result<PushResult, String> {
     let base = relay_url.trim_end_matches('/');
     let values: Vec<Value> = items.iter().map(signed_event_to_json_value).collect();
     let client = Client::new();
-    let resp = client
+    let mut request = client
         .post(format!("{base}/push"))
-        .json(&PushRequest { items: &values })
+        .json(&PushRequest { items: &values });
+    if let Some(token) = relay_token() {
+        request = request.bearer_auth(token);
+    }
+    let resp = request
         .send()
         .await
         .map_err(|e| format!("relay push request failed: {e}"))?;
@@ -264,8 +275,11 @@ pub async fn pull_items(
     let base = relay_url.trim_end_matches('/');
     let clamped = clamp_pull_limit(limit);
     let client = Client::new();
-    let resp = client
-        .get(format!("{base}/pull?since_ms={since_ms}&limit={}", clamped))
+    let mut request = client.get(format!("{base}/pull?since_ms={since_ms}&limit={}", clamped));
+    if let Some(token) = relay_token() {
+        request = request.bearer_auth(token);
+    }
+    let resp = request
         .send()
         .await
         .map_err(|e| format!("relay pull request failed: {e}"))?;

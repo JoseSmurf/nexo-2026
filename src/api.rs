@@ -11,7 +11,7 @@ use std::{error::Error, fmt};
 use aws_config::BehaviorVersion;
 use axum::{
     body::{to_bytes, Body, Bytes},
-    extract::{ConnectInfo, State},
+    extract::{ConnectInfo, Extension, State},
     http::{HeaderMap, HeaderName, HeaderValue, Request, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -24,7 +24,9 @@ use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use self::admin::{audit_recent_handler, metrics_handler, security_status_handler};
+use self::admin::{
+    audit_recent_handler, is_valid_admin_bearer_token, metrics_handler, security_status_handler,
+};
 #[cfg(test)]
 use self::audit::select_audit_hash_algo;
 use self::auth::validate_security_headers;
@@ -100,6 +102,7 @@ const HEADER_AUTHORIZATION: &str = "authorization";
 const HEADER_NEXO_REASON: &str = "x-nexo-reason";
 const API_STATE_EXPOSURE_DISABLED_REASON: &str =
     "API state exposure is disabled in this configuration";
+const API_STATE_LOCAL_ONLY_REASON: &str = "API state is local-only or admin-authenticated";
 
 pub const BENCH_HMAC_SECRET: &str = "bench_hmac_secret";
 pub const BENCH_KEY_ID: &str = "active";
@@ -618,14 +621,23 @@ fn load_secret_bundle_from_env() -> Result<Option<SecretBundle>, ApiConfigError>
     }
 }
 
+fn parse_env_bool(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
 fn env_bool(key: &str, default: bool) -> bool {
-    std::env::var(key)
-        .ok()
-        .map(|v| {
-            let value = v.trim().to_ascii_lowercase();
-            value == "1" || value == "true" || value == "yes"
-        })
-        .unwrap_or(default)
+    match std::env::var(key) {
+        Ok(v) => parse_env_bool(&v).unwrap_or_else(|| {
+            // Fail closed at startup: a typo in a security switch must not
+            // silently disable the protection it was meant to enable.
+            panic!("{key} must be one of 1/true/yes/on or 0/false/no/off")
+        }),
+        Err(_) => default,
+    }
 }
 
 fn apply_audit_preflight_requirement(
@@ -1462,7 +1474,32 @@ fn is_loopback_connect_info(connect_info: &ConnectInfo<SocketAddr>) -> bool {
     addr.ip().is_loopback()
 }
 
-async fn api_state_handler(State(state): State<AppState>) -> impl IntoResponse {
+async fn api_state_handler(
+    State(state): State<AppState>,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    // /api/state is local operational observability (recent events, user ids,
+    // chat messages), not a public surface. The server binds 0.0.0.0 by
+    // default, so enforce the internal-only policy in code: loopback
+    // callers (local UI, Julia observer) pass; remote callers need the admin
+    // bearer token. Missing connect info fails closed.
+    let is_loopback = connect_info
+        .as_ref()
+        .is_some_and(|Extension(info)| is_loopback_connect_info(info));
+    let is_admin = state.admin_api_enabled && is_valid_admin_bearer_token(&state, &headers);
+    if !is_loopback && !is_admin {
+        return (
+            StatusCode::FORBIDDEN,
+            [(HEADER_NEXO_REASON, API_STATE_LOCAL_ONLY_REASON)],
+            Json(serde_json::json!({
+                "status": "forbidden",
+                "reason": API_STATE_LOCAL_ONLY_REASON
+            })),
+        )
+            .into_response();
+    }
+
     if matches!(
         state.security_level,
         SecurityLevel::Elevated | SecurityLevel::Incident
@@ -2271,6 +2308,22 @@ mod tests {
         req.body(Body::empty()).expect("request")
     }
 
+    fn state_get_request(remote_addr: Option<SocketAddr>, auth: Option<&str>) -> Request<Body> {
+        let mut builder = Request::builder().method("GET").uri("/api/state");
+        if let Some(value) = auth {
+            builder = builder.header(HEADER_AUTHORIZATION, value);
+        }
+        let mut req = builder.body(Body::empty()).expect("state request");
+        if let Some(addr) = remote_addr {
+            req.extensions_mut().insert(ConnectInfo(addr));
+        }
+        req
+    }
+
+    fn loopback_addr() -> SocketAddr {
+        "127.0.0.1:41000".parse().expect("loopback")
+    }
+
     fn chat_send_request(
         payload: serde_json::Value,
         remote_addr: Option<SocketAddr>,
@@ -2377,11 +2430,7 @@ mod tests {
             .expect("evaluate response");
         assert_eq!(eval_resp.status(), StatusCode::OK);
 
-        let state_req = Request::builder()
-            .method("GET")
-            .uri("/api/state")
-            .body(Body::empty())
-            .expect("state request");
+        let state_req = state_get_request(Some(loopback_addr()), None);
         let state_resp = app.oneshot(state_req).await.expect("state response");
         assert_eq!(state_resp.status(), StatusCode::OK);
 
@@ -2462,11 +2511,7 @@ mod tests {
         state.expose_api_state = false;
         let app = app_with_state(state);
 
-        let state_req = Request::builder()
-            .method("GET")
-            .uri("/api/state")
-            .body(Body::empty())
-            .expect("state request");
+        let state_req = state_get_request(Some(loopback_addr()), None);
         let state_resp = app.oneshot(state_req).await.expect("state response");
         assert_eq!(state_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(
@@ -2487,6 +2532,79 @@ mod tests {
         let state_json: Value = serde_json::from_slice(&state_body).expect("state json");
         assert_eq!(state_json["status"], "unavailable");
         assert_eq!(state_json["reason"], API_STATE_EXPOSURE_DISABLED_REASON);
+    }
+
+    #[tokio::test]
+    async fn api_state_handler_rejects_remote_caller_without_admin_token() {
+        let mut state = test_state();
+        state.security_level = SecurityLevel::Normal;
+        let app = app_with_state(state);
+
+        let remote: SocketAddr = "203.0.113.10:41000".parse().expect("remote");
+        let resp = app
+            .oneshot(state_get_request(Some(remote), None))
+            .await
+            .expect("state response");
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            resp.headers()
+                .get(HEADER_NEXO_REASON)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default(),
+            API_STATE_LOCAL_ONLY_REASON
+        );
+    }
+
+    #[tokio::test]
+    async fn api_state_handler_rejects_caller_without_connect_info() {
+        let app = app_with_state(test_state());
+        let resp = app
+            .oneshot(state_get_request(None, None))
+            .await
+            .expect("state response");
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn api_state_handler_allows_remote_caller_with_admin_token() {
+        let mut state = test_state();
+        state.security_level = SecurityLevel::Normal;
+        state.admin_api_enabled = true;
+        state.admin_api_token = Some("state_admin_token".to_string());
+        let app = app_with_state(state);
+
+        let remote: SocketAddr = "203.0.113.10:41000".parse().expect("remote");
+        let resp = app
+            .clone()
+            .oneshot(state_get_request(
+                Some(remote),
+                Some("Bearer state_admin_token"),
+            ))
+            .await
+            .expect("state response");
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let resp = app
+            .oneshot(state_get_request(
+                Some(remote),
+                Some("Bearer wrong_token"),
+            ))
+            .await
+            .expect("state response");
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[test]
+    fn parse_env_bool_accepts_known_values_and_rejects_typos() {
+        for value in ["1", "true", "TRUE", " yes ", "on"] {
+            assert_eq!(parse_env_bool(value), Some(true), "{value}");
+        }
+        for value in ["0", "false", "FALSE", " no ", "off"] {
+            assert_eq!(parse_env_bool(value), Some(false), "{value}");
+        }
+        for value in ["treu", "enabled", "", "2"] {
+            assert_eq!(parse_env_bool(value), None, "{value}");
+        }
     }
 
     #[cfg(feature = "network")]
@@ -2514,11 +2632,7 @@ mod tests {
         state.p2p_db_path = Some(db_path_str.to_string());
         let app = app_with_state(state);
 
-        let state_req = Request::builder()
-            .method("GET")
-            .uri("/api/state")
-            .body(Body::empty())
-            .expect("state request");
+        let state_req = state_get_request(Some(loopback_addr()), None);
         let state_resp = app.oneshot(state_req).await.expect("state response");
         assert_eq!(state_resp.status(), StatusCode::OK);
 
@@ -2589,11 +2703,7 @@ mod tests {
         assert_eq!(json["message"]["channel"], "global");
         assert_eq!(json["message"]["text"], "hello-ui-core");
 
-        let state_req = Request::builder()
-            .method("GET")
-            .uri("/api/state")
-            .body(Body::empty())
-            .expect("state request");
+        let state_req = state_get_request(Some(loopback_addr()), None);
         let state_resp = app.oneshot(state_req).await.expect("state response");
         assert_eq!(state_resp.status(), StatusCode::OK);
 

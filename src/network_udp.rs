@@ -115,6 +115,20 @@ impl UdpNode {
         Ok((frame, from))
     }
 
+    /// Like `recv_frame`, but a malformed packet is dropped instead of
+    /// returned as an error. Long-lived listeners must use this: one
+    /// garbage datagram from anyone must not kill the node. Real I/O
+    /// errors still propagate.
+    pub async fn recv_valid_frame(&self) -> io::Result<(UdpFrame, SocketAddr)> {
+        loop {
+            match self.recv_frame().await {
+                Ok(frame) => return Ok(frame),
+                Err(e) if e.kind() == io::ErrorKind::InvalidData => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
     pub async fn send_ack(&self, target: SocketAddr, event_hash: [u8; 32]) -> io::Result<()> {
         let packet = encode_ack(event_hash);
         let _ = self.socket.send_to(&packet, target).await?;
@@ -416,5 +430,40 @@ fn decode_frame(buf: &[u8]) -> Result<UdpFrame, &'static str> {
             Ok(UdpFrame::SyncItem(decode_event(&event_packet)?))
         }
         _ => Err("REJECTED: unknown packet type"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn recv_valid_frame_survives_malformed_packet() {
+        let node = UdpNode::bind("127.0.0.1:0").await.expect("bind node");
+        let sender = UdpNode::bind("127.0.0.1:0").await.expect("bind sender");
+        let target = node.local_addr().expect("local addr");
+
+        // One garbage datagram, then a valid frame: the listener must
+        // drop the garbage and still deliver the valid frame.
+        // Some sandboxes block UDP sends entirely (EPERM); the decode
+        // rejection is covered below, so skip instead of false-failing.
+        if sender.socket.send_to(&[0xFF, 0x00, 0x01], target).await.is_err() {
+            return;
+        }
+        sender.send_discover(target).await.expect("send discover");
+
+        let (frame, from) = tokio::time::timeout(Duration::from_secs(2), node.recv_valid_frame())
+            .await
+            .expect("must not hang")
+            .expect("must not error on garbage packet");
+        assert_eq!(frame, UdpFrame::Discover);
+        assert_eq!(from, sender.local_addr().expect("sender addr"));
+    }
+
+    #[test]
+    fn decode_frame_rejects_garbage() {
+        assert!(decode_frame(&[]).is_err());
+        assert!(decode_frame(&[0xFF]).is_err());
+        assert!(decode_frame(&[PACKET_SYNC_REQUEST, 1, 2]).is_err());
     }
 }

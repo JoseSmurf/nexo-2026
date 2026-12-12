@@ -86,7 +86,7 @@ If `NEXO_REQUIRE_AUDIT_PREFLIGHT=true` and preflight fails, startup fails closed
 | `POST /evaluate` | Central signed decision endpoint. Expose only behind TLS/edge controls and signed-client discipline. |
 | `GET /healthz` | Shallow liveness only. Not security readiness, audit readiness, or verifier proof. |
 | `GET /readyz` | Runtime readiness only. Not offline verification. With audit preflight enabled, startup should already fail before this endpoint matters. |
-| `GET /api/state` | Unauthenticated informational state. Not authority. Hostile deployments should avoid public exposure unless the information disclosure risk is intentionally accepted. |
+| `GET /api/state` | Informational state behind a code-enforced loopback-or-admin-token gate. Not authority. |
 | `GET /audit/recent` | Admin-gated and disabled by default. Informational, not a replacement for offline verification. |
 | `GET /security/status` | Admin-gated and disabled by default. Operational signal only. |
 | `GET /metrics` | Admin-gated and disabled by default. Operational signal only. |
@@ -162,7 +162,7 @@ It does not verify HMAC validity, replay validity, timestamp freshness, known pr
 - `/audit/recent`, `/security/status`, and `/metrics` are disabled by default.
 - If enabled, they require `Authorization: Bearer <NEXO_ADMIN_API_TOKEN>`.
 - These endpoints are operational signals, not evidence authority.
-- `/api/state` is informational and unauthenticated today; hostile deployments should avoid public exposure unless explicitly accepted.
+- `/api/state` is informational and code-gated to loopback callers or a valid admin bearer token; other callers receive `403`.
 - `/healthz` and `/readyz` are not substitutes for offline artifact verification.
 
 ## Supply-Chain and CI Requirements
@@ -270,7 +270,6 @@ Production Hostile Baseline v1 cannot claim:
 - `NEXO_REQUIRE_AUDIT_PREFLIGHT=true` has helper/unit coverage, but no direct end-to-end `AppState::from_env()` enabled-startup test today.
 - Redis unavailability and Redis append-failure replay paths are not fully covered by stable local tests.
 - The test matrix notes no dedicated 429/rate-limit test.
-- `/api/state` remains unauthenticated and informational.
 - Default HTTP bind is `0.0.0.0:3000`; hostile deployments need explicit bind/network/proxy controls.
 - Duplicate dependency policy is warn-only.
 - GitHub Actions are tag-pinned, not commit-SHA pinned.
@@ -281,7 +280,6 @@ Production Hostile Baseline v1 cannot claim:
 - Add a direct startup test for `NEXO_REQUIRE_AUDIT_PREFLIGHT=true`.
 - Add a dedicated 429/rate-limit test.
 - Add stable Redis-backed integration tests if an acceptable non-flaky test environment exists.
-- Decide whether `/api/state` should become admin-gated under a hostile profile.
 - Recommend or enforce `NEXO_HTTP_BIND=127.0.0.1:...` for hostile deployments.
 - SHA-pin GitHub Actions.
 - Strengthen duplicate dependency policy beyond warn.
