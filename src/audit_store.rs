@@ -183,6 +183,75 @@ impl AuditStore {
     }
 
     pub fn append(&self, record: &AuditRecord) -> io::Result<()> {
+        self.append_inner(record).map(|_| ())
+    }
+
+    /// Append and refresh the signed chain-tip anchor sidecar
+    /// (`<audit>.anchor.json`). The record schema is unchanged; the anchor
+    /// proves authorship of the tip, which the hash chain alone cannot.
+    pub fn append_signed(
+        &self,
+        record: &AuditRecord,
+        signing_key: &ed25519_dalek::SigningKey,
+    ) -> io::Result<()> {
+        let (tip, count) = self.append_inner(record)?;
+        let anchor =
+            crate::audit::anchor::sign_chain_tip(signing_key, &tip, count, record.timestamp_utc_ms);
+        let anchor_path = self.anchor_path();
+        let body = serde_json::to_string_pretty(&anchor).map_err(io::Error::other)?;
+        write_replace_durable(&anchor_path, body.as_bytes())
+    }
+
+    pub fn anchor_path(&self) -> PathBuf {
+        let mut os = self.inner.path.as_os_str().to_os_string();
+        os.push(".anchor.json");
+        PathBuf::from(os)
+    }
+
+    /// Fail-closed: anchor must exist, match the current tip/count and be
+    /// signed by `expected_public_key`.
+    pub fn verify_anchor(
+        &self,
+        expected_public_key: &ed25519_dalek::VerifyingKey,
+    ) -> io::Result<()> {
+        let content = fs::read_to_string(&self.inner.path)?;
+        let mut tip: Option<String> = None;
+        let mut count: u64 = 0;
+        for line in content.lines() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let record: AuditRecord = serde_json::from_str(line).map_err(|e| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("malformed audit line: {e}"),
+                )
+            })?;
+            tip = record.record_hash.clone();
+            count += 1;
+        }
+        let tip = tip.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "empty audit chain has no tip to anchor",
+            )
+        })?;
+        let anchor_body = fs::read_to_string(self.anchor_path()).map_err(|e| {
+            io::Error::new(e.kind(), format!("chain anchor sidecar unreadable: {e}"))
+        })?;
+        let anchor: crate::audit::anchor::ChainAnchor = serde_json::from_str(&anchor_body)
+            .map_err(|e| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("malformed chain anchor: {e}"),
+                )
+            })?;
+        crate::audit::anchor::verify_chain_anchor(&anchor, expected_public_key, &tip, count)
+            .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))
+    }
+
+    fn append_inner(&self, record: &AuditRecord) -> io::Result<(String, u64)> {
         self.ready()?;
         let _guard = self.inner.lock.lock().expect("audit store lock poisoned");
         let process_guard = AppendLockGuard::acquire(&self.inner.path)?;
@@ -231,9 +300,11 @@ impl AuditStore {
         if !output.is_empty() {
             output.push('\n');
         }
+        let tip = chained.record_hash.clone().expect("record_hash set above");
+        let count = lines.len() as u64;
         write_replace_durable(&self.inner.path, output.as_bytes())?;
         process_guard.release()?;
-        Ok(())
+        Ok((tip, count))
     }
 
     pub fn verify_existing_artifact_preflight(&self) -> io::Result<()> {
@@ -839,5 +910,35 @@ mod tests {
 
         let _ = fs::remove_file(path);
         let _ = fs::remove_file(tmp_path);
+    }
+
+    #[test]
+    fn signed_anchor_verifies_and_rejects_rewritten_chain() {
+        let path = std::env::temp_dir().join(format!(
+            "nexo_audit_anchor_{}.jsonl",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("time")
+                .as_nanos()
+        ));
+        let store = AuditStore::new(&path, 10);
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+        store
+            .append_signed(&sample_record("req-1"), &key)
+            .expect("append 1");
+        store
+            .append_signed(&sample_record("req-2"), &key)
+            .expect("append 2");
+        store
+            .verify_anchor(&key.verifying_key())
+            .expect("anchor verifies");
+        // Wrong expected key fails closed.
+        let other = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
+        assert!(store.verify_anchor(&other.verifying_key()).is_err());
+        // Unsigned append moves the tip; stale anchor must be rejected.
+        store.append(&sample_record("req-3")).expect("append 3");
+        assert!(store.verify_anchor(&key.verifying_key()).is_err());
+        let _ = fs::remove_file(store.anchor_path());
+        let _ = fs::remove_file(path);
     }
 }
