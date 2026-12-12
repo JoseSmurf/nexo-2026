@@ -664,7 +664,6 @@ mod tests {
         let _ = fs::remove_file(db_path);
     }
 
-
     #[test]
     fn relay_refuses_non_loopback_bind_without_token() {
         assert!(validate_bind_auth("127.0.0.1:9100", None).is_ok());
@@ -701,7 +700,11 @@ mod tests {
         let client = Client::new();
         let base = format!("http://{}", addr);
 
-        let no_auth_pull = client.get(format!("{base}/pull")).send().await.expect("pull");
+        let no_auth_pull = client
+            .get(format!("{base}/pull"))
+            .send()
+            .await
+            .expect("pull");
         assert_eq!(no_auth_pull.status(), StatusCode::UNAUTHORIZED);
 
         let no_auth_push = client

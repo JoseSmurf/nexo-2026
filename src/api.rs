@@ -2585,10 +2585,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
 
         let resp = app
-            .oneshot(state_get_request(
-                Some(remote),
-                Some("Bearer wrong_token"),
-            ))
+            .oneshot(state_get_request(Some(remote), Some("Bearer wrong_token")))
             .await
             .expect("state response");
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);

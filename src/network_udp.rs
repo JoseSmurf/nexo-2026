@@ -447,7 +447,12 @@ mod tests {
         // drop the garbage and still deliver the valid frame.
         // Some sandboxes block UDP sends entirely (EPERM); the decode
         // rejection is covered below, so skip instead of false-failing.
-        if sender.socket.send_to(&[0xFF, 0x00, 0x01], target).await.is_err() {
+        if sender
+            .socket
+            .send_to(&[0xFF, 0x00, 0x01], target)
+            .await
+            .is_err()
+        {
             return;
         }
         sender.send_discover(target).await.expect("send discover");
