@@ -285,7 +285,14 @@ pub(super) async fn evaluate_handler(
     };
 
     if state.audit_enabled {
-        if let Err(err) = state.audit_store.append(&record) {
+        // Production path signs the chain anchor when the operator key
+        // is configured; without it, append stays unsigned only because
+        // startup already refused a required-but-missing key.
+        let append_result = match &state.audit_anchor_key {
+            Some(key) => state.audit_store.append_signed(&record, key),
+            None => state.audit_store.append(&record),
+        };
+        if let Err(err) = append_result {
             state
                 .metrics
                 .observe_error(start.elapsed().as_nanos() as u64);

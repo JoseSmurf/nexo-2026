@@ -20,7 +20,7 @@ use axum::{
 };
 use base64::Engine as _;
 use dashmap::DashMap;
-use ed25519_dalek::VerifyingKey;
+use ed25519_dalek::{SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -137,6 +137,10 @@ pub struct AppState {
     pub admin_api_token: Option<String>,
     pub expose_api_state: bool,
     pub p2p_db_path: Option<String>,
+    /// Operator key signing the audit chain anchor on every evaluate
+    /// append. `None` only when no key is configured and anchoring is
+    /// not required; never an invented key.
+    pub audit_anchor_key: Option<Arc<SigningKey>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -441,6 +445,7 @@ impl AppState {
             .ok()
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty());
+        let audit_anchor_key = load_audit_anchor_key_from_env();
         let audit_store = AuditStore::new(path.clone(), retention);
         apply_audit_preflight_requirement(&audit_store, require_audit_preflight).unwrap_or_else(
             |err| {
@@ -485,6 +490,7 @@ impl AppState {
             admin_api_token,
             expose_api_state,
             p2p_db_path,
+            audit_anchor_key,
         }
     }
 
@@ -526,6 +532,7 @@ impl AppState {
             admin_api_token: None,
             expose_api_state: false,
             p2p_db_path: None,
+            audit_anchor_key: None,
         }
     }
 
@@ -564,6 +571,7 @@ impl AppState {
             admin_api_token: None,
             expose_api_state: false,
             p2p_db_path: None,
+            audit_anchor_key: None,
         }
     }
 }
@@ -643,6 +651,58 @@ fn apply_audit_preflight_requirement(
         return Ok(());
     }
     audit_store.verify_existing_artifact_preflight()
+}
+
+/// Parse an operator audit-anchor signing key from a 64-char hex seed.
+/// Fail-closed: malformed material is an error, never a fallback key.
+fn parse_audit_anchor_key_hex(raw: &str) -> Result<SigningKey, String> {
+    let seed = decode_hex_32(raw.trim())
+        .ok_or_else(|| "must be 64 hex characters (32-byte Ed25519 seed)".to_string())?;
+    Ok(SigningKey::from_bytes(&seed))
+}
+
+fn resolve_audit_anchor_key(
+    hex: Option<String>,
+    file_contents: Option<String>,
+    required: bool,
+) -> Result<Option<Arc<SigningKey>>, String> {
+    let raw = match (hex, file_contents) {
+        (Some(_), Some(_)) => {
+            return Err(
+                "set only one of NEXO_AUDIT_ANCHOR_SIGNING_KEY_HEX or                  NEXO_AUDIT_ANCHOR_SIGNING_KEY_FILE"
+                    .to_string(),
+            )
+        }
+        (Some(v), None) => Some(("NEXO_AUDIT_ANCHOR_SIGNING_KEY_HEX", v)),
+        (None, Some(v)) => Some(("NEXO_AUDIT_ANCHOR_SIGNING_KEY_FILE", v)),
+        (None, None) => None,
+    };
+    match raw {
+        Some((name, value)) => parse_audit_anchor_key_hex(&value)
+            .map(|k| Some(Arc::new(k)))
+            .map_err(|e| format!("{name} {e}")),
+        None if required => Err(
+            "NEXO_REQUIRE_AUDIT_ANCHOR=true requires              NEXO_AUDIT_ANCHOR_SIGNING_KEY_HEX or NEXO_AUDIT_ANCHOR_SIGNING_KEY_FILE"
+                .to_string(),
+        ),
+        None => Ok(None),
+    }
+}
+
+fn load_audit_anchor_key_from_env() -> Option<Arc<SigningKey>> {
+    let hex = std::env::var("NEXO_AUDIT_ANCHOR_SIGNING_KEY_HEX")
+        .ok()
+        .filter(|v| !v.trim().is_empty());
+    let file_contents = std::env::var("NEXO_AUDIT_ANCHOR_SIGNING_KEY_FILE")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .map(|path| {
+            fs::read_to_string(&path).unwrap_or_else(|err| {
+                panic!("NEXO_AUDIT_ANCHOR_SIGNING_KEY_FILE cannot be read ({path}): {err}")
+            })
+        });
+    let required = env_bool("NEXO_REQUIRE_AUDIT_ANCHOR", false);
+    resolve_audit_anchor_key(hex, file_contents, required).unwrap_or_else(|msg| panic!("{msg}"))
 }
 
 fn load_mtls_config_from_env() -> Option<MtlsConfig> {
@@ -3513,6 +3573,60 @@ mod tests {
         let record_hash = record["record_hash"].as_str().expect("record_hash string");
         assert_eq!(record_hash.len(), 64);
 
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(&lock_path);
+    }
+
+    #[test]
+    fn audit_anchor_key_resolution_is_fail_closed() {
+        assert!(resolve_audit_anchor_key(None, None, false)
+            .expect("optional")
+            .is_none());
+        assert!(resolve_audit_anchor_key(None, None, true).is_err());
+        assert!(resolve_audit_anchor_key(Some("zz".into()), None, false).is_err());
+        assert!(
+            resolve_audit_anchor_key(Some("07".repeat(32)), Some("07".repeat(32)), false).is_err()
+        );
+        let key = resolve_audit_anchor_key(Some("07".repeat(32)), None, true)
+            .expect("valid")
+            .expect("some");
+        assert_eq!(
+            key.verifying_key(),
+            SigningKey::from_bytes(&[7u8; 32]).verifying_key()
+        );
+    }
+
+    #[tokio::test]
+    async fn evaluate_with_operator_key_signs_chain_anchor() {
+        let path = std::env::temp_dir().join(format!("nexo_api_anchor_{}.jsonl", Uuid::new_v4()));
+        let lock_path = lock_path_for_test(&path);
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(&lock_path);
+        let mut state = AppState::for_tests(path.clone());
+        let key = SigningKey::from_bytes(&[7u8; 32]);
+        state.audit_anchor_key = Some(Arc::new(key.clone()));
+        let store = state.audit_store.clone();
+        let app = app_with_state(state);
+        let now = now_utc_ms();
+        let req_body = serde_json::json!({
+            "user_id":"anchor_user","amount_cents":50_000,"is_pep":false,
+            "has_active_kyc":true,"timestamp_utc_ms":now,"risk_bps":1000,
+            "ui_hash_valid":true
+        });
+        let req = signed_request(
+            req_body,
+            "test_active_secret",
+            "active",
+            "31e9ff8c-8091-4296-a7a2-301e8bfb1898",
+            now,
+        );
+        let resp = app.oneshot(req).await.expect("response");
+        assert_eq!(resp.status(), StatusCode::OK);
+        store
+            .verify_anchor(&key.verifying_key())
+            .expect("anchor signed by operator key verifies");
+        let other = SigningKey::from_bytes(&[9u8; 32]);
+        assert!(store.verify_anchor(&other.verifying_key()).is_err());
         let _ = fs::remove_file(&path);
         let _ = fs::remove_file(&lock_path);
     }

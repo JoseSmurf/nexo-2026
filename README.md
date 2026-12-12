@@ -604,6 +604,8 @@ NEXO_ZIG_LEGACY_SHA3_256=1 zig build run -- verify ../../logs/audit_records.json
 | `NEXO_SHA3_SHADOW_ENABLED` | `false` | Emits legacy-named `sha3_shadow` field | For migration/compat only |
 | `NEXO_AUDIT_PATH` | `logs/audit_records.jsonl` | Audit file path | Secure write access required |
 | `NEXO_AUDIT_RETENTION` | `5000` | In-memory recent-audit retention | Not archival storage |
+| `NEXO_AUDIT_ANCHOR_SIGNING_KEY_HEX` / `_FILE` | unset | Operator Ed25519 seed (64 hex) signing the audit chain anchor on every evaluate append | Set exactly one; malformed material refuses startup |
+| `NEXO_REQUIRE_AUDIT_ANCHOR` | `false` | Refuse startup when no anchor signing key is configured | Enable in production |
 
 ### Redis
 
@@ -681,10 +683,10 @@ Use `.env.example` provider sections as the canonical reference for required var
   - `GET /audit/recent?limit=50` (admin-gated)
   - `GET /security/status` (admin-gated)
 - Rule profiles include 9 jurisdictions/currencies/regulators.
-- Rust tests: 438
+- Rust tests: 440
 - Julia tests: 126
 - Zig tests: 21
-- Total tests: 585
+- Total tests: 587
 - Tech stack:
   - Rust (core engine + API)
   - BLAKE3 + SHAKE256 (audit hash, with deterministic hybrid mode in INCIDENT)
