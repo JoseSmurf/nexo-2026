@@ -17,8 +17,8 @@ It is intentionally scoped to the current center path:
 | duplicate auth headers bypass validation | duplicate header rejection | `cargo test -q duplicate_x_signature_header_is_rejected` and `cargo test -q duplicate_x_request_id_header_is_rejected` |
 | decision trace drift for same input | deterministic evaluation with stable trace semantics | `cargo test -q evaluate_reproducible_for_identical_input` and `cargo test -q decision_trace_contract_is_stable_golden` |
 | final_decision classification drift | explicit Approved/Flagged/Blocked contracts | `cargo test -q aml_trace_contract_approved`, `cargo test -q aml_trace_contract_flagged`, `cargo test -q aml_trace_contract_blocked` |
-| persisted artifact tampering undetected | offline Zig verifier recomputes hash and detects mismatch | `bash scripts/demo_tampering_trace.sh` |
-| record chain continuity drift | optional `--require-chain` continuity checks | `bash scripts/demo_record_chain_verification.sh` |
+| persisted artifact tampering undetected | offline Zig verifier recomputes hash and detects mismatch | `(cd tools/zig && zig build test)` |
+| record chain continuity drift | optional `--require-chain` continuity checks | `(cd tools/zig && zig build run -- verify --require-chain ../../fixtures/audit_chain_sample.jsonl)` |
 | append ambiguity when lock exists | fail-closed append lock behavior | `cargo test -q evaluate_fails_closed_when_audit_lock_preexists_and_does_not_append` |
 | malformed persisted tail repaired silently | fail-closed malformed-tail behavior | `cargo test -q evaluate_fails_closed_with_malformed_audit_tail_and_does_not_repair` |
 
@@ -33,4 +33,3 @@ It is intentionally scoped to the current center path:
 - [NEXO Threat Model](NEXO_THREAT_MODEL.md)
 - [NEXO Test Matrix](NEXO_TEST_MATRIX.md)
 - [NEXO Reproducibility Report](NEXO_REPRODUCIBILITY_REPORT.md)
-- [NEXO Evidence Pack Demo v1](NEXO_EVIDENCE_PACK_DEMO_V1.md)

@@ -49,7 +49,7 @@ signed request -> deterministic evaluate -> final_decision -> trace -> audit art
 | Fast Local Gate | Fast trust-core feedback before review or commit. | Local development and narrow patches. |
 | Core CI Gate | Current required CI validation set. | Push/PR validation. |
 | Hostile Baseline Gate | Stronger local/reviewer gate for hostile-baseline promotion. | Security/release review. |
-| Release / Checkpoint Gate | End-to-end smoke and artifact verification evidence. | Release checkpoint or reviewer demo. |
+| Release / Checkpoint Gate | End-to-end smoke and artifact verification evidence. | Release checkpoint or reviewer verification. |
 | Manual / Staging Gate | Deployment-like smoke for edge security controls. | Manual staging workflow. |
 
 ## Fast Local Gate
@@ -143,9 +143,9 @@ These wrappers execute the same required classes of checks (format, lint, tests,
 Use this gate to produce reviewer-facing smoke evidence and offline artifact verification:
 
 ```bash
-bash scripts/demo_decision_flow.sh
-bash scripts/demo_decision_flow_flagged.sh
-bash scripts/demo_record_chain_verification.sh
+cargo test -q evaluate_success_persists_audit_record_with_chain_fields
+cargo test -q aml_trace_contract_flagged
+(cd tools/zig && zig build run -- verify --require-chain ../../fixtures/audit_chain_sample.jsonl)
 bash scripts/inspect_audit_artifact.sh <artifact.jsonl>
 cd tools/zig && zig build run -- verify --require-chain <artifact.jsonl>
 ```
@@ -192,9 +192,9 @@ These commands are optional/manual unless the touched surface or release scope m
 | `ruby nexo_ui/test/app_surface_test.rb` | Required when Ruby UI surface is touched; otherwise manual. |
 | `ruby nexo_ui/test/core_adapter_test.rb` | Required when Ruby UI adapter behavior is touched; otherwise manual. |
 | `ruby nexo_ui/test/app_config_test.rb` | Required when Ruby UI config/bind behavior is touched; otherwise manual. |
-| `bash scripts/demo_decision_flow.sh` | Release/checkpoint smoke. |
-| `bash scripts/demo_decision_flow_flagged.sh` | Release/checkpoint smoke. |
-| `bash scripts/demo_record_chain_verification.sh` | Release/checkpoint chain-verifier demo. |
+| `cargo test -q evaluate_success_persists_audit_record_with_chain_fields` | Release/checkpoint smoke. |
+| `cargo test -q aml_trace_contract_flagged` | Release/checkpoint smoke. |
+| `(cd tools/zig && zig build run -- verify --require-chain ../../fixtures/audit_chain_sample.jsonl)` | Release/checkpoint chain-verifier proof. |
 | `bash scripts/inspect_audit_artifact.sh <artifact.jsonl>` | Reviewer/operator artifact inspection. |
 | `bash scripts/find_audit_artifact.sh <request_id\|audit_hash\|record_hash> <path-or-dir>` | Reviewer/operator artifact lookup. |
 | `cargo run --release --bin perf_budget` | Push/manual or release performance evidence. |
@@ -287,13 +287,13 @@ Limits:
 - transitive dependency build scripts and proc macros remain build-time trust surfaces
 - the local supply-chain script scans repository-owned sensitive paths, not Cargo registry source
 
-## Operational Demo Coverage
+## Operational Proof Coverage
 
-Operational demos provide reviewer-facing evidence:
+Automated proofs provide reviewer-facing evidence:
 
-- `scripts/demo_decision_flow.sh` exercises a signed decision and verifies the emitted artifact with Zig.
-- `scripts/demo_decision_flow_flagged.sh` exercises a flagged decision and verifies the emitted artifact with Zig.
-- `scripts/demo_record_chain_verification.sh` demonstrates `--require-chain` continuity and record-hash tamper detection.
+- `evaluate_success_persists_audit_record_with_chain_fields` exercises a signed decision persisting a chained audit artifact; Zig fixture verification runs in CI.
+- `aml_trace_contract_flagged` exercises the flagged decision trace contract.
+- The Zig `--require-chain` fixture verification proves chain continuity; Zig tampering tests prove record-hash mismatch detection.
 - `scripts/inspect_audit_artifact.sh` extracts and summarizes persisted artifact fields.
 - `scripts/find_audit_artifact.sh` locates artifacts by `request_id`, `audit_hash`, or `record_hash`.
 
@@ -332,7 +332,7 @@ Core Validation Gate v1 cannot claim:
 - duplicate dependencies are denied
 - complete supply-chain provenance
 - staging smoke runs automatically on every PR
-- operational demos are stable across every host environment
+- automated proofs are stable across every host environment
 
 ## Known Gaps
 
@@ -368,7 +368,7 @@ Before claiming Core Validation Gate v1:
 - Run the Core CI Gate or confirm current CI passed.
 - Run the Hostile Baseline Gate for hostile-baseline promotion.
 - Run Ruby UI tests when Ruby/UI surfaces are in scope.
-- Run release/checkpoint demos when reviewer-facing evidence is needed.
+- Run release/checkpoint proofs when reviewer-facing evidence is needed.
 - Verify retained artifacts offline with Zig.
 - Do not claim validation for commands that were not actually run.
 - Record any environment-dependent skipped checks.
@@ -385,5 +385,5 @@ When reviewing validation posture:
 - Did README/docs consistency pass?
 - Did supply-chain guard and `cargo deny check` pass?
 - Were Ruby UI tests run if UI files changed?
-- Were demos run only as smoke/reviewer evidence, not overstated as proof?
+- Were proofs run as automated evidence, not overstated beyond what they check?
 - Are known gaps and non-claims still accurate?

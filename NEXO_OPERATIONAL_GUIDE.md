@@ -227,32 +227,32 @@ zig build run -- verify ../../logs/audit_records.jsonl
 
 ---
 
-## 6. Demonstrações
+## 6. Provas automatizadas
 
-### Demo 1: Fluxo Normal (Approved)
+### Prova 1: Fluxo Normal (Approved)
 
 ```bash
-bash scripts/demo_decision_flow.sh
+cargo test -q evaluate_success_persists_audit_record_with_chain_fields
 
 # Cria audit artifact temporário com decisão Approved
 # Imprime comando Zig para verificar
 ```
 
-### Demo 2: Fluxo Flagged (AML Review)
+### Prova 2: Fluxo Flagged (AML Review)
 
 ```bash
-bash scripts/demo_decision_flow_flagged.sh
+cargo test -q aml_trace_contract_flagged
 
 # Cria audit artifact temporário com decisão Flagged
 # Imprime comando Zig para verificar
 ```
 
-### Demo 3: Record Chain Verification
+### Prova 3: Record Chain Verification
 
 ```bash
-bash scripts/demo_record_chain_verification.sh
+(cd tools/zig && zig build run -- verify --require-chain ../../fixtures/audit_chain_sample.jsonl)
 
-# Demonstra:
+# Prova:
 # 1. Chain válido passa
 # 2. prev_record_hash quebrado detectado como tampering
 # 3. Zig --require-chain funciona
@@ -475,27 +475,27 @@ C:\Users\Olá\Documents\
 │   └── Cargo.toml
 └── nexo-dev-notes/     ← seu workspace pessoal
     ├── test_requests.sh
-    ├── quick_demo.sh
+    ├── quick_verify.sh
     └── incidents.md
 ```
 
-### Script rápido de demo local
+### Script rápido de verificação local
 
 ```bash
 #!/bin/bash
-# quick_demo.sh
+# quick_verify.sh
 
 set -e
 cd "$(dirname "$0")/../nexo-2026"
 
-echo "=== NEXO Demo ==="
+echo "=== NEXO Verification ==="
 echo ""
 echo "1. Building..."
 cargo build --release 2>/dev/null || echo "⚠️  Build error (Windows SDK may be missing)"
 
 echo ""
-echo "2. Running demo decision flow..."
-bash scripts/demo_decision_flow.sh
+echo "2. Running automated decision-flow proof..."
+cargo test -q evaluate_success_persists_audit_record_with_chain_fields
 
 echo ""
 echo "3. Verifying artifact offline..."
@@ -503,7 +503,7 @@ cd tools/zig
 zig build run -- verify ../../fixtures/audit_sample.jsonl
 
 echo ""
-echo "✅ Demo complete!"
+echo "✅ Verification complete!"
 ```
 
 ---

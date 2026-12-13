@@ -42,11 +42,11 @@ At a high level:
 
 ## What Is Proven Today
 
-Based on the repository’s Evidence Pack and the runnable demos:
+Based on the repository’s Evidence Pack and the automated proofs:
 
 - **Reproducible decision evidence:** the same valid input/profile yields stable `final_decision` and trace semantics.
 - **Offline verification:** Zig can verify a persisted artifact without trusting the runtime process.
-- **Semantic tampering detection (trace vs `audit_hash`):** a valid artifact is accepted, while a copy with an altered `trace` but unchanged `audit_hash` is rejected as tampering (`bash scripts/demo_tampering_trace.sh`).
+- **Semantic tampering detection (trace vs `audit_hash`):** a valid artifact is accepted, while a copy with an altered `trace` but unchanged `audit_hash` is rejected as tampering (`(cd tools/zig && zig build test)`).
 - **Role-bounded surfaces:** Ruby UI presents the operator view of the core evidence; Julia observes and summarizes. Experimental tracks remain bounded and do not override the verifiable center.
 
 ## What NEXO Does Not Claim
@@ -71,10 +71,10 @@ Bitcoin, mesh/P2P, and Witness Layer work remain **experimental/research tracks*
    - `docs/NEXO_THREAT_MODEL.md`
    - `docs/NEXO_REPRODUCIBILITY_REPORT.md`
    - `docs/NEXO_TEST_MATRIX.md`
-2. Run the reproducible core demo:
-   - `bash scripts/demo_decision_flow.sh`
+2. Run the reproducible core proof:
+   - `cargo test -q evaluate_success_persists_audit_record_with_chain_fields`
 3. Run the tampering proof:
-   - `bash scripts/demo_tampering_trace.sh`
+   - `(cd tools/zig && zig build test)`
 4. If you are reviewing validation surfaces, run the test/check commands listed in `docs/NEXO_TEST_MATRIX.md`.
 
 ## Current Status

@@ -101,7 +101,7 @@ This posture matters because the repository center is about reproducible evidenc
 - inspect trace/hash contract
 - inspect audit record chain
 - inspect Zig verifier
-- run demo and verify artifact offline
+- run automated proofs and verify artifact offline
 
 ## Summary
 

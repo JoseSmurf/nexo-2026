@@ -124,12 +124,12 @@ Expected verifier outcome:
 - `ok` when the record is structurally valid and the hash matches the trace semantics
 - non-zero exit when schema drift or tampering is detected
 
-### Fast demo path
+### Fast verification path
 
-For a single-command local demo:
+For a single-command local verification:
 
 ```bash
-bash scripts/demo_decision_flow.sh
+cargo test -q evaluate_success_persists_audit_record_with_chain_fields
 ```
 
 This script starts the API, sends one signed request, captures the generated audit artifact in a temporary file, and verifies that artifact with the Zig verifier.

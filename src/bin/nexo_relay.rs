@@ -37,7 +37,7 @@ struct RelayState {
     db_path: Arc<String>,
     /// Bearer token required on /push and /pull when set. Mandatory
     /// for non-loopback binds (enforced at startup); optional on
-    /// loopback so local demos keep working.
+    /// loopback so local use keeps working.
     token: Option<Arc<String>>,
 }
 

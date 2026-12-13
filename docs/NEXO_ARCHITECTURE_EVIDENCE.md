@@ -83,8 +83,8 @@ The central flow produces and persists evidence including:
   - `src/api/auth.rs`
 - inspect Zig verifier
   - `tools/zig/src/verify.zig`
-- run demo / inspect artifact / verify offline
-  - `scripts/demo_decision_flow.sh`
+- run automated proofs / inspect artifact / verify offline
+  - the automated evaluate/audit test (`evaluate_success_persists_audit_record_with_chain_fields`)
   - `scripts/inspect_audit_artifact.sh`
   - `scripts/find_audit_artifact.sh`
   - `cd tools/zig && zig build run -- verify /path/to/audit_records.jsonl`

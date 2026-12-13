@@ -31,7 +31,7 @@ A reviewer should be able to:
 ## Primary Reproduction Path
 
 ```bash
-bash scripts/demo_decision_flow.sh
+cargo test -q evaluate_success_persists_audit_record_with_chain_fields
 ```
 
 This path should generate a decision, persist a temporary audit artifact, run Zig verification, and print exact follow-up inspection commands for that artifact.
@@ -39,18 +39,18 @@ This path should generate a decision, persist a temporary audit artifact, run Zi
 ## Flagged Scenario Reproduction
 
 ```bash
-bash scripts/demo_decision_flow_flagged.sh
+cargo test -q aml_trace_contract_flagged
 ```
 
 This path helps review a non-approved scenario and confirm that the same central artifact and verification flow still applies.
 
-## Trace Tampering Demo (Audit Hash Mismatch)
+## Trace Tampering Proof (Audit Hash Mismatch)
 
 ```bash
-bash scripts/demo_tampering_trace.sh
+(cd tools/zig && zig build test)
 ```
 
-This demo proves two outcomes using the same central artifact format:
+This proof shows two outcomes using the same central artifact format:
 
 - the original audit artifact is accepted by the Zig verifier
 - a tampered copy (same `audit_hash` / record fields, but an altered `trace`) is rejected as tampering
@@ -60,16 +60,16 @@ Expected verifier output includes:
 - `verify: total=1 ok=1 schema_invalid=false tampering=false`
 - `verify: total=1 ok=0 schema_invalid=false tampering=true`
 
-Important limit: this demo demonstrates semantic `trace` tampering detection against `audit_hash`.
+Important limit: this proof demonstrates semantic `trace` tampering detection against `audit_hash`.
 It must not be read as a claim of complete `record_hash` / `prev_record_hash` chain validation.
 
-## Record Chain Verification Demo (`--require-chain`)
+## Record Chain Verification Proof (`--require-chain`)
 
 ```bash
-bash scripts/demo_record_chain_verification.sh
+(cd tools/zig && zig build run -- verify --require-chain ../../fixtures/audit_chain_sample.jsonl)
 ```
 
-This demo is a reproducible proof of the offline Zig verifier's optional `--require-chain` mode.
+This is a reproducible proof of the offline Zig verifier's optional `--require-chain` mode.
 It demonstrates:
 
 - a valid 2-record JSONL artifact with chained `record_hash` / `prev_record_hash` passes
@@ -77,7 +77,7 @@ It demonstrates:
 - a non-trace field changed while keeping the old `record_hash` fails as tampering
 - Zig verification runs offline with `--require-chain`
 
-Important limit: this demo is fixture-driven.
+Important limit: this proof is fixture-driven.
 It proves offline verifier behavior, not end-to-end Rust `AuditStore` generation.
 Its intended review value is cheap-to-recompute evidence and expensive-to-hide tampering.
 
@@ -99,7 +99,7 @@ It does not claim to prove all deployment/storage/runtime conditions.
 bash scripts/inspect_audit_artifact.sh
 ```
 
-After temporary demo runs, the reviewer should use the exact inspection command printed by the demo for the temporary audit file, rather than assuming the default path.
+To inspect a persisted artifact, pass its explicit path to `scripts/inspect_audit_artifact.sh`, rather than assuming the default path.
 
 ## Historical Artifact Lookup
 
@@ -130,7 +130,7 @@ Zig revalidates schema, trace semantics, final_decision consistency, and stored 
 
 ## What Counts As Success
 
-- demo completes without error
+- proof completes without error
 - audit artifact is produced
 - final_decision and trace are visible
 - Zig verifier accepts the artifact
@@ -138,7 +138,7 @@ Zig revalidates schema, trace semantics, final_decision consistency, and stored 
 
 ## What Counts As Failure
 
-- demo fails before artifact creation
+- proof fails before artifact creation
 - artifact cannot be inspected
 - Zig verifier rejects the artifact
 - final_decision conflicts with trace semantics

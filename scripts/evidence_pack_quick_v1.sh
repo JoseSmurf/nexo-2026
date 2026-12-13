@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Evidence pack proof: automated tests and offline verification only.
+# There are no demo scripts; every step below is the same proof CI runs.
+
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK_DIR="$(mktemp -d /tmp/nexo-evidence-pack-v1-XXXXXX)"
 
@@ -14,72 +17,55 @@ require_cmd() {
 
 require_cmd bash
 require_cmd cargo
-require_cmd curl
-require_cmd ruby
 require_cmd python3
 require_cmd zig
 
 cd "${ROOT_DIR}"
 
-export API_URL="${API_URL:-http://127.0.0.1:3000}"
-
-DEMO_LOG="${WORK_DIR}/demo_decision_flow.log"
+PROOF_LOG="${WORK_DIR}/automated_proofs.log"
 INSPECT_LOG="${WORK_DIR}/inspect.log"
-FIND_LOG="${WORK_DIR}/find.log"
 ZIG_VERIFY_LOG="${WORK_DIR}/zig_verify.log"
 TAMPER_LOG="${WORK_DIR}/tamper.log"
 CHAIN_LOG="${WORK_DIR}/record_chain.log"
 
 echo "evidence_pack_quick_v1: work_dir=${WORK_DIR}"
-echo "evidence_pack_quick_v1: running demo_decision_flow..."
-bash scripts/demo_decision_flow.sh | tee "${DEMO_LOG}"
+echo "evidence_pack_quick_v1: running automated decision/audit proofs..."
+{
+  cargo test -q evaluate_success_persists_audit_record_with_chain_fields
+  cargo test -q aml_trace_contract_flagged
+} 2>&1 | tee "${PROOF_LOG}"
 
-AUDIT_PATH="$(awk -F': ' '/^Audit artifact:/ { value = $2 } END { if (value) print value }' "${DEMO_LOG}")"
-RESPONSE_PATH="$(awk -F': ' '/^Response file:/ { value = $2 } END { if (value) print value }' "${DEMO_LOG}")"
-
-if [[ -z "${AUDIT_PATH}" || ! -f "${AUDIT_PATH}" ]]; then
-  echo "evidence_pack_quick_v1: failed to locate generated audit artifact" >&2
-  exit 1
-fi
-
-if [[ -z "${RESPONSE_PATH}" || ! -f "${RESPONSE_PATH}" ]]; then
-  echo "evidence_pack_quick_v1: failed to locate generated response file" >&2
-  exit 1
-fi
-
-REQ_ID="$(ruby -rjson -e 'obj = JSON.parse(File.read(ARGV[0])); print(obj["request_id"] || "")' "${RESPONSE_PATH}" 2>/dev/null || true)"
-if [[ -z "${REQ_ID}" ]]; then
-  REQ_ID="$(ruby -rjson -e 'obj = JSON.parse(File.read(ARGV[0])); print(obj["audit_hash"] || "")' "${RESPONSE_PATH}" 2>/dev/null || true)"
-fi
-
-echo "evidence_pack_quick_v1: inspecting artifact..."
-bash scripts/inspect_audit_artifact.sh "${AUDIT_PATH}" | tee "${INSPECT_LOG}"
-
-if [[ -n "${REQ_ID}" ]]; then
-  echo "evidence_pack_quick_v1: locating artifact by identifier..."
-  bash scripts/find_audit_artifact.sh "${REQ_ID}" "${AUDIT_PATH}" | tee "${FIND_LOG}"
-else
-  echo "evidence_pack_quick_v1: request_id unavailable in response; skipping find_audit_artifact"
-fi
+echo "evidence_pack_quick_v1: inspecting fixture artifact..."
+bash scripts/inspect_audit_artifact.sh fixtures/audit_sample.jsonl | tee "${INSPECT_LOG}"
 
 echo "evidence_pack_quick_v1: zig offline verification..."
-(cd tools/zig && zig build run -- verify "${AUDIT_PATH}") | tee "${ZIG_VERIFY_LOG}"
+(cd tools/zig && zig build run -- verify ../../fixtures/audit_sample.jsonl) | tee "${ZIG_VERIFY_LOG}"
 
-echo "evidence_pack_quick_v1: tampering proof..."
-bash scripts/demo_tampering_trace.sh | tee "${TAMPER_LOG}"
+echo "evidence_pack_quick_v1: tampering proof (tampered copy must be rejected)..."
+TAMPERED="${WORK_DIR}/tampered.jsonl"
+python3 - "${TAMPERED}" <<'PY'
+import json, sys
+line = open("fixtures/audit_sample.jsonl").readline()
+obj = json.loads(line)
+obj["trace"] = ["Approved"]
+open(sys.argv[1], "w").write(json.dumps(obj) + "\n")
+PY
+if (cd tools/zig && zig build run -- verify "${TAMPERED}") >"${TAMPER_LOG}" 2>&1; then
+  echo "evidence_pack_quick_v1: tampered artifact was accepted; proof failed" >&2
+  cat "${TAMPER_LOG}" >&2
+  exit 1
+fi
+echo "tampered artifact rejected as expected" | tee -a "${TAMPER_LOG}"
 
 echo "evidence_pack_quick_v1: record-chain proof..."
-bash scripts/demo_record_chain_verification.sh | tee "${CHAIN_LOG}"
+(cd tools/zig && zig build run -- verify --require-chain ../../fixtures/audit_chain_sample.jsonl) | tee "${CHAIN_LOG}"
 
 echo
 echo "evidence_pack_quick_v1: ok"
 echo "work_dir=${WORK_DIR}"
-echo "audit_artifact=${AUDIT_PATH}"
-echo "response_file=${RESPONSE_PATH}"
 echo "logs:"
-echo "  demo=${DEMO_LOG}"
+echo "  proofs=${PROOF_LOG}"
 echo "  inspect=${INSPECT_LOG}"
-echo "  find=${FIND_LOG}"
 echo "  zig_verify=${ZIG_VERIFY_LOG}"
 echo "  tamper=${TAMPER_LOG}"
 echo "  chain=${CHAIN_LOG}"

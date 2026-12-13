@@ -7,10 +7,10 @@ This companion example shows a non-approved outcome while keeping the same verif
 3. produce one audit record
 4. verify that record with the Zig verifier
 
-Fast path:
+Automated proof of this flow (runs in CI):
 
 ```bash
-bash scripts/demo_decision_flow_flagged.sh
+cargo test -q aml_trace_contract_flagged
 ```
 
 Why this request is expected to be flagged:

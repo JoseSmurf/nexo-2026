@@ -92,7 +92,7 @@ Only commands defensible from the current repository surfaces are listed here.
 - Run README/docs consistency check.
 - If reviewing Interface V0: run the Ruby UI tests (secondary surface).
 - If reviewing observer surfaces: run Julia tests (observer) and (optionally) the Julia integration test.
-- If auditing end-to-end behavior: run the demo flow and verify the emitted artifact offline (see `README.md` and `docs/OPERATIONAL_FLOW.md`). (not asserted here: demo stability across all host environments)
+- If auditing end-to-end behavior: run the automated proofs and verify the emitted artifact offline (see `README.md` and `docs/OPERATIONAL_FLOW.md`). (not asserted here: proof stability across all host environments)
 
 ## 8. Gaps / Not Asserted Here
 

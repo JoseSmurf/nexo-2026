@@ -477,8 +477,6 @@ nexo-2026/
 │   └── audit_chain_sample.jsonl   → 2 records (--require-chain)
 │
 ├── scripts/
-│   ├── demo_decision_flow.sh
-│   ├── demo_decision_flow_flagged.sh
 │   ├── check_readme_consistency.sh
 │   ├── check_supply_chain_surface.sh
 │   └── inspect_audit_artifact.sh

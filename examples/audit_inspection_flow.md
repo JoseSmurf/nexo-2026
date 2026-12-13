@@ -27,24 +27,19 @@ What it does:
 4. writes that single artifact to a temporary `.jsonl`
 5. prints the exact Zig command to verify it
 
-Typical flow after running a demo:
-
-```bash
-bash scripts/demo_decision_flow.sh
-```
-
-Then run the exact `bash scripts/inspect_audit_artifact.sh ...` command printed by the demo. The demo writes to a temporary audit file, so the no-argument inspect command does not automatically target that artifact after the script exits.
+After a real request has persisted an artifact, inspect it with the
+no-argument form above, or pass an explicit audit file path.
 
 You can also inspect a specific file path:
 
 ```bash
-bash scripts/inspect_audit_artifact.sh /tmp/nexo-demo-audit-123456.jsonl
+bash scripts/inspect_audit_artifact.sh /tmp/nexo-audit-123456.jsonl
 ```
 
 And you can restrict historical lookup to one file or archive directory:
 
 ```bash
-bash scripts/find_audit_artifact.sh <request_id-or-hash> /tmp/nexo-demo-audit-123456.jsonl
+bash scripts/find_audit_artifact.sh <request_id-or-hash> /tmp/nexo-audit-123456.jsonl
 bash scripts/find_audit_artifact.sh <request_id-or-hash> /tmp/nexo-audit-archive/
 ```
 

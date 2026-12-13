@@ -205,7 +205,7 @@ julia --project=./julia julia/test_integration.jl
 Also run an operational flow and verify the emitted artifact offline:
 
 ```bash
-bash scripts/demo_decision_flow.sh
+cargo test -q evaluate_success_persists_audit_record_with_chain_fields
 bash scripts/inspect_audit_artifact.sh <artifact.jsonl>
 cd tools/zig && zig build run -- verify --require-chain <artifact.jsonl>
 ```

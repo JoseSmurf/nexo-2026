@@ -33,7 +33,6 @@ If you are reviewing NEXO, start with this evidence pack (reading map + contract
 - `docs/NEXO_REPRODUCIBILITY_REPORT.md`
 - `docs/NEXO_TEST_MATRIX.md`
 - `docs/NEXO_THREAT_TO_TEST_MAP_V1.md` (threat -> control -> reproducible check map)
-- `docs/NEXO_EVIDENCE_PACK_DEMO_V1.md` (reviewer demo flow, including Quick Path (5 Commands))
 - `docs/NEXO_EXPERIMENTAL_PROMOTION_GATE_V1.md` (guardrail for experimental track promotion)
 - `docs/NEXO_MAP_GAPS_V1.md` (priority gaps map for next engineering cycles)
 - `docs/NEXO_PRODUCTION_HOSTILE_BASELINE_V1.md` (hostile baseline scope, required controls, non-claims)
@@ -67,7 +66,7 @@ See:
 ## Start Here
 
 - [Quickstart (60s)](#quickstart-60s)
-- [Quick Demo](#quick-demo)
+- [Verification](#verification)
 - [Operational Guide](#operational-guide)
 - [P2P Protocol & Operations](#p2p-protocol--operations)
 - [Testing commands](#testing-commands)
@@ -80,13 +79,12 @@ See:
 - [What problem it solves](#what-problem-it-solves)
 - [Core guarantees](#core-guarantees)
 - [Architecture overview](#architecture-overview)
-- [Quick Demo](#quick-demo)
+- [Verification](#verification)
 - [Audit Inspection](#audit-inspection)
 - [Operational Guide](#operational-guide)
 - [Quickstart (60s)](#quickstart-60s)
-- [Quick demo (2 terminals)](#quick-demo-2-terminals)
+- [P2P chat (2 terminals)](#p2p-chat-2-terminals)
 - [Relay bridge (global mode)](#relay-bridge-global-mode)
-- [Hybrid demo](#hybrid-demo)
 - [P2P Protocol & Operations](#p2p-protocol--operations)
 - [Testing commands](#testing-commands)
 - [Security model](#security-model)
@@ -142,12 +140,17 @@ Client (signed request)
 Optional distributed guards: Redis (replay/rate-limit coordination)
 ```
 
-## Quick Demo
+## Verification
 
-For the fastest end-to-end walkthrough, run:
+There are no demo scripts. Every claim below is proven by automated tests
+that run in CI, not by a walkthrough that can rot. The verifiable path is:
+
+`signed request -> deterministic evaluate -> final_decision -> trace -> audit artifact -> offline Zig verification`
 
 ```bash
-bash scripts/demo_decision_flow.sh
+cargo test -q evaluate_success_persists_audit_record_with_chain_fields
+cargo test -q aml_trace_contract_flagged
+(cd tools/zig && zig build test && zig build run -- verify ../../fixtures/audit_sample.jsonl && zig build run -- verify --require-chain ../../fixtures/audit_chain_sample.jsonl)
 ```
 
 For one-command reviewer evidence pack execution:
@@ -162,33 +165,20 @@ On Windows PowerShell:
 powershell -ExecutionPolicy Bypass -File scripts/evidence_pack_quick_v1.ps1
 ```
 
-This demo executes the current verifiable path in one command:
-
-`signed request -> deterministic evaluate -> final_decision -> trace -> audit artifact -> offline Zig verification`
-
-It starts the API with a temporary audit path, sends one signed request, prints the response and generated artifact, runs Zig verification, and prints the exact follow-up inspection commands for that artifact.
-
-For first-time review, use the linear 5-command path in:
-[`docs/NEXO_EVIDENCE_PACK_DEMO_V1.md#quick-path-5-commands`](docs/NEXO_EVIDENCE_PACK_DEMO_V1.md#quick-path-5-commands)
-
 Related docs:
-- [`scripts/demo_decision_flow.sh`](scripts/demo_decision_flow.sh)
-- [`scripts/demo_decision_flow_flagged.sh`](scripts/demo_decision_flow_flagged.sh)
 - [`examples/basic_decision_flow.md`](examples/basic_decision_flow.md)
 - [`examples/flagged_decision_flow.md`](examples/flagged_decision_flow.md)
 - [`RELEASE_PLAN_v0.2.0.md`](RELEASE_PLAN_v0.2.0.md)
 
 ## Audit Inspection
 
-To inspect the latest persisted audit artifact after a request or demo run:
+To inspect the latest persisted audit artifact after a request:
 
 ```bash
 bash scripts/inspect_audit_artifact.sh
 ```
 
 This reads the latest record from `NEXO_AUDIT_PATH` or `logs/audit_records.jsonl`, prints the main audit fields, writes a single-artifact temporary `.jsonl`, and shows the exact Zig verification command for that artifact.
-
-If you just ran `scripts/demo_decision_flow.sh` or `scripts/demo_decision_flow_flagged.sh`, use the exact `bash scripts/inspect_audit_artifact.sh ...` command printed by the demo. The no-argument form does not automatically reopen the demo's temporary audit file after the demo process exits.
 
 To find a past artifact by `request_id`, `audit_hash`, or `record_hash` across the active file and `logs/audit_archive/`:
 
@@ -211,7 +201,7 @@ For day-to-day operation of the current verification path, see:
 
 ## Quickstart (60s)
 
-Requirements: `rustup/cargo`, `julia` (for bridge/tests), `zig` (required for the end-to-end offline verification path shown in Quick Demo; otherwise optional for local API work).
+Requirements: `rustup/cargo`, `julia` (for bridge/tests), `zig` (required for the offline verification path shown in Verification; otherwise optional for local API work).
 
 ```bash
 git clone https://github.com/JoseSmurf/nexo-2026
@@ -230,7 +220,7 @@ SIG="$(cargo run --quiet --bin sign_request -- "$NEXO_HMAC_SECRET" "$NEXO_HMAC_K
 curl -sS -X POST 'http://127.0.0.1:3000/evaluate' -H 'content-type: application/json' -H "x-signature: $SIG" -H "x-request-id: $REQ_ID" -H "x-timestamp: $TS" -H "x-key-id: $NEXO_HMAC_KEY_ID" --data "$BODY"
 ```
 
-## Quick demo (2 terminals)
+## P2P chat (2 terminals)
 
 Terminal A:
 
@@ -255,11 +245,7 @@ Dedup behavior:
 - Received events are deduplicated by `event_hash`.
 - Replayed packet with the same `event_hash` is treated as duplicate and not inserted twice.
 
-Demo script (automated):
-
-```bash
-bash scripts/demo_p2p.sh
-```
+Automated coverage: `cargo test --features network -q` (chat, sync, gossip and relay tests).
 
 ## Relay bridge (global mode)
 
@@ -290,20 +276,6 @@ Bridge mode (manual flow):
 - Pull cursor is persisted in SQLite (`relay_state.last_relay_pull_since_ms`) to survive restarts.
 - Relay HTTP errors use deterministic per-relay backoff (`1s -> 2s -> 4s ...` capped at `30s`, reset on success).
 - `known_peers` received from relay are not trusted immediately: they enter a candidate queue and are promoted only after valid UDP observation.
-
-## Hybrid demo
-
-Run end-to-end local bridge (relay + two chat nodes):
-
-```bash
-bash scripts/demo_hybrid.sh
-```
-
-What it does:
-- Starts `nexo_relay` on `127.0.0.1:19100`.
-- Starts `node_a` and `node_b` in `chat --daemon` with `--relay`.
-- Sends one `hello` message from a short `node_a` chat session.
-- Validates node B pulled at least one event from relay (`relay_pull count>0`).
 
 ## P2P Protocol & Operations
 

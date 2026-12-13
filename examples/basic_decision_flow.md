@@ -7,13 +7,11 @@ This example shows one real local flow:
 3. produce one audit record
 4. verify that record with the Zig verifier
 
-Fast path:
+Automated proof of this flow (runs in CI):
 
 ```bash
-bash scripts/demo_decision_flow.sh
+cargo test -q evaluate_success_persists_audit_record_with_chain_fields
 ```
-
-The script starts the API with a temporary audit path, sends one signed request, prints the response, prints the generated audit record, and runs the Zig verifier against that generated artifact.
 
 ## Start the API
 
