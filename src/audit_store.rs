@@ -189,31 +189,145 @@ impl AuditStore {
     /// Append and refresh the signed chain-tip anchor sidecar
     /// (`<audit>.anchor.json`). The record schema is unchanged; the anchor
     /// proves authorship of the tip, which the hash chain alone cannot.
+    ///
+    /// Key rotation survives appends: the rotation chain already in the
+    /// sidecar is carried into the refreshed anchor. If the configured
+    /// signing key differs from the key that signed the existing
+    /// anchor, the append is refused *before* the record is written —
+    /// swapping the configured key is an unsigned jump, and the only
+    /// way across is a signed rotation ([`Self::rotate_anchor`]).
+    /// A malformed existing sidecar likewise refuses the append rather
+    /// than being silently overwritten.
     pub fn append_signed(
         &self,
         record: &AuditRecord,
         signing_key: &ed25519_dalek::SigningKey,
     ) -> io::Result<()> {
+        let signer_hex = signing_key
+            .verifying_key()
+            .as_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let rotations = match self.read_anchor_sidecar()? {
+            None => Vec::new(),
+            Some(existing) => {
+                if existing.public_key_hex != signer_hex {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "audit anchor key changed without a signed rotation; \
+                         rotate the anchor before appending with the new key",
+                    ));
+                }
+                existing.rotations
+            }
+        };
+        crate::audit::anchor::validate_rotation_chain(
+            &rotations,
+            None,
+            &signer_hex,
+            record.timestamp_utc_ms,
+        )
+        .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))?;
         let (tip, count) = self.append_inner(record)?;
-        let anchor =
-            crate::audit::anchor::sign_chain_tip(signing_key, &tip, count, record.timestamp_utc_ms);
-        let anchor_path = self.anchor_path();
+        let anchor = crate::audit::anchor::sign_chain_tip_with_rotations(
+            signing_key,
+            rotations,
+            &tip,
+            count,
+            record.timestamp_utc_ms,
+        )
+        .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))?;
         let body = serde_json::to_string_pretty(&anchor).map_err(io::Error::other)?;
-        write_replace_durable(&anchor_path, body.as_bytes())
+        write_replace_durable(&self.anchor_path(), body.as_bytes())
     }
 
-    pub fn anchor_path(&self) -> PathBuf {
-        let mut os = self.inner.path.as_os_str().to_os_string();
-        os.push(".anchor.json");
-        PathBuf::from(os)
-    }
-
-    /// Fail-closed: anchor must exist, match the current tip/count and be
-    /// signed by `expected_public_key`.
-    pub fn verify_anchor(
+    /// Rotate the anchor key: re-anchor the current chain tip under
+    /// `new_signing_key`, carrying a rotation step signed by
+    /// `previous_signing_key` that names the new key. The existing
+    /// anchor must first verify against the current tip and be signed
+    /// by the previous key, so a rotation can never launder a broken
+    /// or foreign anchor into a trusted one. After rotation, appends
+    /// must use the new key; verifiers keep trusting the original root
+    /// key and follow the signed chain.
+    pub fn rotate_anchor(
         &self,
-        expected_public_key: &ed25519_dalek::VerifyingKey,
-    ) -> io::Result<()> {
+        previous_signing_key: &ed25519_dalek::SigningKey,
+        new_signing_key: &ed25519_dalek::SigningKey,
+        rotated_at_utc_ms: u64,
+        new_key_valid_until_utc_ms: Option<u64>,
+    ) -> io::Result<crate::audit::anchor::ChainAnchor> {
+        let existing = self.read_anchor_sidecar()?.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "chain anchor sidecar unreadable: no anchor to rotate",
+            )
+        })?;
+        let previous_hex = previous_signing_key
+            .verifying_key()
+            .as_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        if existing.public_key_hex != previous_hex {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "current anchor is not signed by the previous key; refusing to rotate",
+            ));
+        }
+        if rotated_at_utc_ms < existing.anchored_at_utc_ms {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "anchor rotation predates the current anchor; refusing to rotate",
+            ));
+        }
+        let (tip, count) = self.current_tip_count()?;
+        let root = crate::audit::anchor::anchor_root_public_key(&existing)
+            .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))?;
+        crate::audit::anchor::verify_chain_anchor(&existing, &root, &tip, count)
+            .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))?;
+        let rotation = crate::audit::anchor::sign_key_rotation(
+            previous_signing_key,
+            &new_signing_key.verifying_key(),
+            rotated_at_utc_ms,
+            new_key_valid_until_utc_ms,
+        )
+        .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))?;
+        let mut rotations = existing.rotations;
+        rotations.push(rotation);
+        let anchor = crate::audit::anchor::sign_chain_tip_with_rotations(
+            new_signing_key,
+            rotations,
+            &tip,
+            count,
+            rotated_at_utc_ms,
+        )
+        .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))?;
+        let body = serde_json::to_string_pretty(&anchor).map_err(io::Error::other)?;
+        write_replace_durable(&self.anchor_path(), body.as_bytes())?;
+        Ok(anchor)
+    }
+
+    fn read_anchor_sidecar(&self) -> io::Result<Option<crate::audit::anchor::ChainAnchor>> {
+        let anchor_body = match fs::read_to_string(self.anchor_path()) {
+            Ok(body) => body,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => {
+                return Err(io::Error::new(
+                    e.kind(),
+                    format!("chain anchor sidecar unreadable: {e}"),
+                ))
+            }
+        };
+        serde_json::from_str(&anchor_body).map(Some).map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("malformed chain anchor: {e}"),
+            )
+        })
+    }
+
+    fn current_tip_count(&self) -> io::Result<(String, u64)> {
         let content = fs::read_to_string(&self.inner.path)?;
         let mut tip: Option<String> = None;
         let mut count: u64 = 0;
@@ -237,16 +351,31 @@ impl AuditStore {
                 "empty audit chain has no tip to anchor",
             )
         })?;
-        let anchor_body = fs::read_to_string(self.anchor_path()).map_err(|e| {
-            io::Error::new(e.kind(), format!("chain anchor sidecar unreadable: {e}"))
+        Ok((tip, count))
+    }
+
+    pub fn anchor_path(&self) -> PathBuf {
+        let mut os = self.inner.path.as_os_str().to_os_string();
+        os.push(".anchor.json");
+        PathBuf::from(os)
+    }
+
+    /// Fail-closed: anchor must exist, match the current tip/count and
+    /// be signed by `expected_public_key` or by a key reached from it
+    /// through the signed rotation chain the anchor carries.
+    /// `expected_public_key` is the root key the verifier trusts out of
+    /// band; it does not change when the operator rotates.
+    pub fn verify_anchor(
+        &self,
+        expected_public_key: &ed25519_dalek::VerifyingKey,
+    ) -> io::Result<()> {
+        let (tip, count) = self.current_tip_count()?;
+        let anchor = self.read_anchor_sidecar()?.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "chain anchor sidecar unreadable: no anchor sidecar",
+            )
         })?;
-        let anchor: crate::audit::anchor::ChainAnchor = serde_json::from_str(&anchor_body)
-            .map_err(|e| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("malformed chain anchor: {e}"),
-                )
-            })?;
         crate::audit::anchor::verify_chain_anchor(&anchor, expected_public_key, &tip, count)
             .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))
     }
@@ -938,6 +1067,71 @@ mod tests {
         // Unsigned append moves the tip; stale anchor must be rejected.
         store.append(&sample_record("req-3")).expect("append 3");
         assert!(store.verify_anchor(&key.verifying_key()).is_err());
+        let _ = fs::remove_file(store.anchor_path());
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn anchor_rotation_survives_appends_and_unsigned_jump_is_refused() {
+        let path = std::env::temp_dir().join(format!(
+            "nexo_audit_anchor_rotation_{}.jsonl",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("time")
+                .as_nanos()
+        ));
+        let store = AuditStore::new(&path, 10);
+        let old = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+        let new = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
+        let third = ed25519_dalek::SigningKey::from_bytes(&[11u8; 32]);
+        store
+            .append_signed(&sample_record("req-1"), &old)
+            .expect("append under old key");
+        // Swapping the configured key without a signed rotation is
+        // refused before the record is written.
+        let err = store
+            .append_signed(&sample_record("req-jump"), &new)
+            .expect_err("unsigned jump must be refused");
+        assert!(err.to_string().contains("signed rotation"), "error: {err}");
+        store
+            .verify_anchor(&old.verifying_key())
+            .expect("refused append left chain and anchor untouched");
+        // Rotating with the wrong previous key is refused too.
+        assert!(store
+            .rotate_anchor(&third, &new, sample_record("t").timestamp_utc_ms, None)
+            .is_err());
+        // Signed rotation re-anchors the same tip under the new key;
+        // the verifier still trusts only the old root.
+        let rotated_at = sample_record("t").timestamp_utc_ms;
+        let anchor = store
+            .rotate_anchor(&old, &new, rotated_at, None)
+            .expect("signed rotation");
+        assert_eq!(anchor.rotations.len(), 1);
+        store
+            .verify_anchor(&old.verifying_key())
+            .expect("rotated anchor verifies from the old root");
+        // Appends under the new key carry the chain forward.
+        store
+            .append_signed(&sample_record("req-2"), &new)
+            .expect("append under new key");
+        store
+            .verify_anchor(&old.verifying_key())
+            .expect("chain survives appends");
+        // The old key no longer appends, and a second rotation chains
+        // from the new key without the verifier changing its root.
+        assert!(store
+            .append_signed(&sample_record("req-old"), &old)
+            .is_err());
+        let rotated_at = sample_record("t").timestamp_utc_ms;
+        store
+            .rotate_anchor(&new, &third, rotated_at, None)
+            .expect("second signed rotation");
+        store
+            .append_signed(&sample_record("req-3"), &third)
+            .expect("append under third key");
+        store
+            .verify_anchor(&old.verifying_key())
+            .expect("two-step chain verifies from the original root");
         let _ = fs::remove_file(store.anchor_path());
         let _ = fs::remove_file(path);
     }
