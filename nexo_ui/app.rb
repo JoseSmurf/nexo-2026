@@ -73,7 +73,8 @@ helpers do
     adapter_status: nil,
     chat_send_mode: nil,
     chat_send_available: nil,
-    chat_send_reason: nil
+    chat_send_reason: nil,
+    meta: nil
   )
     payload = {
       state: state,
@@ -87,7 +88,32 @@ helpers do
     payload[:chat_send_mode] = chat_send_mode if chat_send_mode
     payload[:chat_send_available] = chat_send_available unless chat_send_available.nil?
     payload[:chat_send_reason] = chat_send_reason unless chat_send_reason.nil?
+    if meta
+      payload[:degradation_level] = meta[:degradation_level]
+      payload[:origin] = meta[:origin]
+      payload[:fetched_at] = meta[:fetched_at]
+      payload[:age_seconds] = meta[:age_seconds]
+      payload[:checked_at] = meta[:checked_at]
+      payload[:core_error] = meta[:core_error]
+      payload[:error] = meta[:error] if meta[:error]
+      payload[:provenance] = meta[:provenance]
+    end
     payload
+  end
+
+  def simulated_meta(state)
+    now = Time.now.utc
+    {
+      degradation_level: 'simulated',
+      origin: 'ui_simulator',
+      fetched_at: now.strftime('%Y-%m-%dT%H:%M:%SZ'),
+      age_seconds: 0.0,
+      checked_at: now.strftime('%Y-%m-%dT%H:%M:%SZ'),
+      core_error: nil,
+      provenance: state.each_key.to_h do |key|
+        [key, { origin: 'ui_simulator', fetched_at: now.strftime('%Y-%m-%dT%H:%M:%SZ'), age_seconds: 0.0 }]
+      end,
+    }
   end
 
   def current_status_state
@@ -104,12 +130,12 @@ helpers do
   end
 
   def surface_mode_label(source_type, adapter_status = nil)
-    return 'demo mode' if source_type == 'demo' || adapter_status == 'manual_demo_override'
-    return 'connected to core' if source_type == 'core'
-    return 'offline local state' if source_type == 'sqlite' || source_type == 'file'
-    return 'offline mode' if source_type == 'fallback'
+    return 'demo mode (simulated)' if source_type == 'demo' || adapter_status == 'manual_demo_override'
+    return 'connected to core (live)' if source_type == 'core'
+    return 'core unreachable — showing last good state' if source_type == 'core_stale'
+    return 'core unreachable — offline local state' if source_type == 'sqlite' || source_type == 'file'
 
-    'state unavailable'
+    'core unavailable — no state to show'
   end
 
   def chat_send_mode_label(mode)
@@ -127,27 +153,29 @@ helpers do
     end
   end
 
-  def health_payload(state, source, source_type, adapter_status)
+  def health_payload(state, source, source_type, adapter_status, meta = nil)
     ui_status =
       if settings.ui_mode == :demo || source_type == 'demo' || adapter_status == 'manual_demo_override'
         'demo'
-      elsif source_type == 'fallback' || source_type == 'sqlite' || source_type == 'file'
+      elsif source_type == 'unavailable'
+        'unavailable'
+      elsif %w[core_stale sqlite file].include?(source_type)
         'degraded'
       else
         'healthy'
       end
 
     integrity_message =
-      if ui_status == 'unavailable'
-        'health source unreachable'
-      elsif ui_status == 'demo'
+      if ui_status == 'demo'
         'manual demo override active'
+      elsif source_type == 'core_stale'
+        "core unreachable (#{adapter_status}); showing last good state aged #{meta && meta[:age_seconds]}s"
       elsif source_type == 'sqlite' || source_type == 'file'
-        'reading offline local state'
-      elsif ui_status == 'degraded' && source_type == 'fallback'
-        'core unavailable, showing fallback state'
+        'core unreachable; reading declared offline local state'
+      elsif ui_status == 'unavailable'
+        "core unreachable (#{adapter_status}); no last-good or offline state"
       else
-        'reading real source'
+        'reading live core state'
       end
 
     {
@@ -171,6 +199,14 @@ helpers do
       julia_observation_summary: state[:julia_observation_summary],
       julia_observation_flow_intensity: state[:julia_observation_flow_intensity],
       julia_observation_regime_hint: state[:julia_observation_regime_hint],
+      degradation_level: meta && meta[:degradation_level],
+      origin: meta && meta[:origin],
+      fetched_at: meta && meta[:fetched_at],
+      age_seconds: meta && meta[:age_seconds],
+      checked_at: meta && meta[:checked_at],
+      core_error: meta && meta[:core_error],
+      error: meta && meta[:error],
+      provenance: meta && meta[:provenance],
       last_updated: Time.now.utc.strftime('%Y-%m-%d %H:%M:%S UTC'),
       seed: motion_seed_from_state(state),
     }
@@ -271,9 +307,9 @@ helpers do
     end
 
     {
-      available: true,
-      mode: 'demo',
-      reason: 'fallback_simulated',
+      available: false,
+      mode: 'core_unavailable',
+      reason: 'core_unreachable',
     }
   end
 
@@ -479,6 +515,7 @@ post '/api/simulate' do
     chat_send_mode: 'demo',
     chat_send_available: true,
     chat_send_reason: 'manual_demo_override',
+    meta: simulated_meta(state.reject { |k, _v| k == :event_counter }),
   ).to_json
 end
 
@@ -500,12 +537,12 @@ post '/api/chat/send' do
   halt 400, { error: 'chat_message_too_long', max_bytes: 32, chat_send_mode: 'invalid' }.to_json if text.bytesize > 32
   halt 400, { error: 'chat_message_empty', chat_send_mode: 'invalid' }.to_json if text.strip.empty?
 
-  _current_state, _source, source_type, _adapter_status = current_status_state
+  _current_state, _source, source_type, _adapter_status, _meta = current_status_state
 
   if source_type == 'core'
     result, send_status = CoreAdapter.send_chat_message(text: text, origin: origin, channel: channel)
     if result
-      state, source, fresh_source_type, fresh_adapter_status = current_status_state
+      state, source, fresh_source_type, fresh_adapter_status, fresh_meta = current_status_state
       chat_send = preferred_chat_send_state(state, fresh_source_type)
       return to_payload(
         state,
@@ -515,6 +552,7 @@ post '/api/chat/send' do
         chat_send_mode: chat_send[:mode],
         chat_send_available: chat_send[:available],
         chat_send_reason: chat_send[:reason],
+        meta: fresh_meta,
       ).to_json
     end
 
@@ -537,7 +575,18 @@ post '/api/chat/send' do
     }.to_json
   end
 
-  settings.ui_mode = :demo
+  # Simulated chat exists only inside explicit demo mode; a dead core in
+  # live mode is a clear error, never a simulated success.
+  unless settings.ui_mode == :demo
+    halt 503, {
+      error: 'core_unreachable',
+      adapter_status: _adapter_status,
+      chat_send_mode: 'core_unavailable',
+      chat_send_available: false,
+      chat_send_reason: 'core_unreachable',
+    }.to_json
+  end
+
   state = settings.state
   state[:event_counter] ||= 0
   state[:event_counter] += 1
@@ -550,12 +599,13 @@ post '/api/chat/send' do
     chat_send_mode: 'demo',
     chat_send_available: true,
     chat_send_reason: 'manual_demo_override',
+    meta: simulated_meta(state.reject { |k, _v| k == :event_counter }),
   ).to_json
 end
 
 get '/' do
   settings.ui_mode = :live
-  @state, @data_source, @source_type, @adapter_status = current_status_state
+  @state, @data_source, @source_type, @adapter_status, @meta = current_status_state
   @chat_send = preferred_chat_send_state(@state, @source_type)
   @chat_send_mode = @chat_send[:mode]
   @surface_mode_label = surface_mode_label(@source_type, @adapter_status)
@@ -563,7 +613,7 @@ get '/' do
   @cards = CARD_DEFS
   @seed = motion_seed_from_state(@state, @cards.length)
 
-  @health = health_payload(@state, @data_source, @source_type, @adapter_status)
+  @health = health_payload(@state, @data_source, @source_type, @adapter_status, @meta)
   @health[:source_type] = @source_type
 
   erb :index
@@ -572,8 +622,9 @@ end
 get '/api/status' do
   content_type :json
   settings.ui_mode = :live
-  state, source, source_type, adapter_status = current_status_state
+  state, source, source_type, adapter_status, meta = current_status_state
   chat_send = preferred_chat_send_state(state, source_type)
+  status(source_type == 'unavailable' ? 503 : 200)
   to_payload(
     state,
     source,
@@ -582,6 +633,7 @@ get '/api/status' do
     chat_send_mode: chat_send[:mode],
     chat_send_available: chat_send[:available],
     chat_send_reason: chat_send[:reason],
+    meta: meta,
   ).to_json
 end
 
@@ -594,10 +646,12 @@ get '/api/health' do
       'fallback_simulated',
       'demo',
       'manual_demo_override',
+      simulated_meta(state),
     )
     return health.to_json
   end
 
-  state, source, source_type, adapter_status = current_status_state
-  health_payload(state, source, source_type, adapter_status).to_json
+  state, source, source_type, adapter_status, meta = current_status_state
+  status(source_type == 'unavailable' ? 503 : 200)
+  health_payload(state, source, source_type, adapter_status, meta).to_json
 end

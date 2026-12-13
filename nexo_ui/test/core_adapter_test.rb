@@ -4,6 +4,9 @@ require 'minitest/autorun'
 require_relative '../core_adapter'
 
 class CoreAdapterBoundaryTest < Minitest::Test
+  def setup
+    CoreAdapter.reset_runtime_state!
+  end
   def with_stubbed_core_read_state(result)
     original = CoreAdapter.method(:read_core_state)
     CoreAdapter.singleton_class.send(:define_method, :read_core_state) do
@@ -128,19 +131,25 @@ class CoreAdapterBoundaryTest < Minitest::Test
     assert_equal('', state[:latest_change_source].to_s)
   end
 
-  def test_non_core_missing_events_are_fallback_and_not_mutated
+  # Real sources never get simulated collections mixed in: what the file
+  # does not contain stays missing (declared via provenance), it is not
+  # filled with invented events/insights/chat.
+  def test_non_core_missing_events_stay_missing_not_simulated
     file_payload = {
-      'system_status' => 'fallback_from_file',
+      'system_status' => 'from_file',
     }
 
     state = CoreAdapter.normalize(file_payload, source: :file)
 
-    assert_equal('fallback_from_file', state[:system_status])
-    assert_equal(3, state[:recent_events].length)
-    assert_includes(state[:recent_events].map { |item| item[:origin] }, 'relay')
-    assert_equal(2, state[:recent_ai_insights].length)
-    assert_equal(2, state[:recent_chat_messages].length)
-    assert_equal(5, state[:recent_flow].length)
+    assert_equal('from_file', state[:system_status])
+    assert_equal([], state[:recent_events])
+    assert_equal([], state[:recent_ai_insights])
+    assert_equal([], state[:recent_chat_messages])
+    assert_equal([], state[:recent_flow])
+    assert_nil(state[:peers_count])
+    assert_nil(state[:network_mode])
+    assert_nil(state[:mesh_status])
+    assert_nil(state[:recent_event_hash])
   end
 
   def test_file_trace_fields_are_only_secondary_derived_fields_not_rewritten_core_fields
@@ -283,13 +292,13 @@ class CoreAdapterBoundaryTest < Minitest::Test
       },
     ], state[:recent_flow])
 
-    # Core may provide only latest_change_source explicitly in this adapter contract;
-    # the rest follows the documented derivation path from recent_flow.
+    # Explicit core latest_change_* fields are core-verbatim: preserved,
+    # never re-derived over what the core actually said.
     assert_equal('core_decision', state[:latest_change_source])
     assert_equal('event', state[:latest_change_kind])
-    assert_equal('blocked decision', state[:latest_change_summary])
+    assert_equal('core explicit latest', state[:latest_change_summary])
     assert_equal('core_engine', state[:latest_change_origin])
-    assert_equal('2026-03-13 11:55:00 UTC', state[:latest_change_timestamp])
+    assert_equal('2026-03-13 11:57:00 UTC', state[:latest_change_timestamp])
     assert_equal('system', state[:latest_change_channel])
   end
 
@@ -365,11 +374,17 @@ class CoreAdapterBoundaryTest < Minitest::Test
     normalized_core_state = CoreAdapter.normalize(core_payload, source: :core)
 
     with_stubbed_core_read_state([normalized_core_state, 'ok']) do
-      state, health, source, status = CoreAdapter.build_state
+      state, health, source, status, meta = CoreAdapter.build_state
 
       assert_equal('real', health)
       assert_equal('core', source)
       assert_equal('ok', status)
+      assert_equal('live', meta[:degradation_level])
+      assert_equal(CoreAdapter.core_state_url, meta[:origin])
+      assert_operator(meta[:age_seconds], :>=, 0)
+      assert_nil(meta[:core_error])
+      assert_equal(meta[:origin], meta[:provenance][:peers_count][:origin])
+      assert_equal(meta[:age_seconds], meta[:provenance][:peers_count][:age_seconds])
 
       # core-verbatim fields
       assert_equal('operational', state[:system_status])

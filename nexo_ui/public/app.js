@@ -31,6 +31,15 @@
     ctxAdapterStatus: document.getElementById('ctx-adapter-status'),
     ctxPeersCount: document.getElementById('ctx-peers-count'),
     ctxMeshStatus: document.getElementById('ctx-mesh-status'),
+    degradationLevel: document.getElementById('degradation-level'),
+    dataOrigin: document.getElementById('data-origin'),
+    fetchedAt: document.getElementById('fetched-at'),
+    ageSeconds: document.getElementById('age-seconds'),
+    coreError: document.getElementById('core-error'),
+    ctxDegradationLevel: document.getElementById('ctx-degradation-level'),
+    ctxOrigin: document.getElementById('ctx-origin'),
+    ctxAgeSeconds: document.getElementById('ctx-age-seconds'),
+    ctxAuditChainStatus: document.getElementById('ctx-audit-chain-status'),
   };
 
   function decisionFromEventType(eventType) {
@@ -48,18 +57,18 @@
 
   function modeLabel(sourceType, adapterStatus) {
     if (sourceType === 'demo' || adapterStatus === 'manual_demo_override') {
-      return 'demo mode';
+      return 'demo mode (simulated)';
     }
     if (sourceType === 'core') {
-      return 'connected to core';
+      return 'connected to core (live)';
+    }
+    if (sourceType === 'core_stale') {
+      return 'core unreachable — showing last good state';
     }
     if (sourceType === 'sqlite' || sourceType === 'file') {
-      return 'offline local state';
+      return 'core unreachable — offline local state';
     }
-    if (sourceType === 'fallback') {
-      return 'offline mode';
-    }
-    return 'state unavailable';
+    return 'core unavailable — no state to show';
   }
 
   function safeValue(value, fallback = 'n/a') {
@@ -129,24 +138,38 @@
     updateText(nodes.ctxDataSource, safeValue(payload.data_source));
     updateText(nodes.ctxSourceType, sourceType);
     updateText(nodes.ctxAdapterStatus, adapterStatus);
-    updateText(nodes.ctxPeersCount, safeValue(state.peers_count, '0'));
+    updateText(nodes.ctxPeersCount, safeValue(state.peers_count));
     updateText(nodes.ctxMeshStatus, safeValue(state.mesh_status));
+    updateText(nodes.degradationLevel, safeValue(payload.degradation_level));
+    updateText(nodes.dataOrigin, safeValue(payload.origin));
+    updateText(nodes.fetchedAt, safeValue(payload.fetched_at));
+    updateText(nodes.ageSeconds, safeValue(payload.age_seconds));
+    updateText(nodes.ctxDegradationLevel, safeValue(payload.degradation_level));
+    updateText(nodes.ctxOrigin, safeValue(payload.origin));
+    updateText(nodes.ctxAgeSeconds, safeValue(payload.age_seconds));
+    updateText(nodes.ctxAuditChainStatus, safeValue(state.audit_chain_status));
+    if (nodes.coreError) {
+      const message = payload.error || payload.core_error;
+      nodes.coreError.hidden = !message;
+      nodes.coreError.textContent = message ? `core_error: ${message}` : '';
+    }
   }
 
   function applyUnavailableState() {
-    updateText(nodes.sourceMode, 'mode: state unavailable');
+    updateText(nodes.sourceMode, 'mode: core unavailable — no state to show');
     updateText(nodes.sourceTypeTop, 'unavailable');
+    updateText(nodes.degradationLevel, 'unavailable');
     updateText(nodes.lastUpdated, new Date().toISOString().replace('T', ' ').replace('Z', ' UTC'));
   }
 
   async function fetchStatus() {
     try {
       const response = await fetch('/api/status');
-      if (!response.ok) {
+      const payload = await response.json();
+      if (!payload || !payload.state) {
         applyUnavailableState();
         return;
       }
-      const payload = await response.json();
       applyState(payload);
     } catch (_error) {
       applyUnavailableState();

@@ -1,83 +1,78 @@
 # NEXO UI v1 (Ruby + Sinatra)
 
-This is the first visual layer for NEXO.
+Operator cover over the real Rust core. The cover reads the core's
+`/api/state`, declares the age and origin of every datum it shows, and
+degrades honestly when the core dies. Simulated state is never dressed as
+real: it exists only behind the explicit demo endpoint, labelled simulated.
 
 ## Run locally
 
 ```bash
+# 1. Rust core (from repo root; needs its HMAC secret configured)
+NEXO_HTTP_BIND=127.0.0.1:3000 cargo run --bin syntax-engine
+
+# 2. Ruby cover
 cd nexo_ui
-ruby app.rb
+ruby app.rb   # http://127.0.0.1:4567
 ```
 
-Open in browser:
+Or both together: `scripts/run_interface_v0_online.sh` from the repo root.
 
-```text
-http://127.0.0.1:4567
+## Configuration (env)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `NEXO_CORE_STATE_URL` | `http://127.0.0.1:3000/api/state` | Rust core state endpoint |
+| `NEXO_CORE_CHAT_SEND_URL` | derived from state URL | Rust chat-send endpoint |
+| `NEXO_CORE_TIMEOUT_MS` | `1000` (50-10000) | Open/read timeout per core call; invalid value is a declared config error, never a silent default |
+| `NEXO_CORE_STALE_MAX_SECONDS` | `300` | How long the last good core state may be served after the core dies |
+| `NEXO_CORE_CIRCUIT_FAILURES` | `3` | Consecutive core failures that open the circuit breaker |
+| `NEXO_CORE_CIRCUIT_COOLDOWN_SECONDS` | `5` | Breaker cooldown; during it the cover does not wait on a dead core |
+| `NEXO_UI_BIND` / `NEXO_UI_PORT` | `0.0.0.0` / `4567` | Cover bind |
+| `NEXO_UI_STATE_PATH` | `./state.json` | Declared offline local state (JSON) |
+| `NEXO_UI_SQLITE_PATH` | `./state.db` | Declared offline local state (SQLite `nexo_state`) |
+
+## Degradation ladder
+
+Every `/api/status` and `/api/health` response carries
+`degradation_level`, `origin`, `fetched_at`, `age_seconds`, `checked_at`,
+`core_error`, and a `provenance` map giving origin + age for each state
+field (Julia observation fields carry their own file origin).
+
+1. **live** (`data_source: real`, `source_type: core`) — fresh `/api/state`
+   from the Rust core. Core fields are verbatim, including audit-chain
+   status and state schema; missing fields stay missing, never invented.
+2. **stale_last_good** (`real_stale` / `core_stale`) — core unreachable, but
+   a previous live snapshot exists within `NEXO_CORE_STALE_MAX_SECONDS`.
+   Served with its real age declared; chat/write claim is forced read-only.
+3. **degraded_offline** (`degraded_offline` / `file`|`sqlite`) — no usable
+   core snapshot; declared offline local state, aged by file mtime,
+   read-only.
+4. **unavailable** (`unavailable` / `unavailable`, HTTP 503 on
+   `/api/status` and `/api/health`) — nothing honest to show. The body
+   still carries the ladder payload with a clear `error`; state fields are
+   `unknown`/empty, never simulated.
+
+Timeout + circuit breaker keep a hung or dead core from stalling the cover:
+after `NEXO_CORE_CIRCUIT_FAILURES` failures the breaker opens for the
+cooldown and `core_error` reports `core_circuit_open` with retry-after.
+
+## Demo mode (simulated, labelled)
+
+`POST /api/simulate` is the only simulated path. It returns
+`data_source: fallback_simulated`, `source_type: demo`,
+`degradation_level: simulated`, `origin: ui_simulator`, and provenance
+saying so per field. Chat send in live mode with a dead core is a clear
+503, never a simulated success; simulated chat exists only inside demo
+mode. `chat_message` action text is limited to <= 32 bytes.
+
+## Tests
+
+```bash
+for t in nexo_ui/test/*_test.rb; do ruby -Inexo_ui "$t"; done
 ```
 
-## Current behavior
-
-- Real-ish status source with fallback:
-  - Primary source: Rust endpoint `/api/state` from `NEXO_CORE_STATE_URL` (default `http://127.0.0.1:3000/api/state`).
-  - Fallback to JSON state from `NEXO_UI_STATE_PATH` (or `state.json`).
-  - If unavailable, tries simple SQLite read from `state.db` (`nexo_state` table).
-  - If unavailable, falls back to deterministic simulated state.
-- `/api/status` includes `data_source`:
-  - `"real"` when state is sourced from core/file/sqlite.
-  - `source_type` indicates: `core` | `file` | `sqlite` | `fallback`.
-  - `"fallback_simulated"` when no real state source is available.
-
-- `/api/status` returns `state`, `seed`, `last_updated`, and `data_source`.
-  State now includes event activity fields:
-  - `recent_events`
-  - `last_event_hash`
-  - `event_type`
-  - `event_timestamp`
-  - `event_origin`
-  - `event_channel`
-  - `network_mode` (`mesh` | `relay` | `hybrid`)
-  - `mesh_status` (`stable` | `unstable`)
-
-- `recent_events` is a short timeline (up to 5 entries), most recent first:
-  - `hash`
-  - `type`
-  - `timestamp`
-  - `origin`
-  - `channel`
-- `recent_chat_messages` is a short global chat feed (up to 5 entries), most recent first:
-  - `hash`
-  - `origin`
-  - `channel`
-  - `text`
-  - `timestamp`
-- `/api/health` returns:
-  - `ui_status`
-  - `data_source`
-  - `source_type` (`core` | `file` | `sqlite` | `fallback` | `demo`)
-  - `adapter_status`
-  - `last_updated`
-  - `seed`
-- `/api/health` failures (network/server error) are rendered as `ui_status: "unavailable"` by the UI policy banner and Integrity card.
-- `/api/simulate` is kept as **demo mode** and returns `data_source: "fallback_simulated"`.
-- `chat_message` action is available:
-  - `POST /api/simulate` body: `{ "action": "chat_message", "text": "..." }`
-  - `text` is limited to <= 32 bytes.
-
-## Simulated state fields
-
-- `system_status`
-- `peers_count`
-- `relay_status`
-- `ai_last_insight`
-- `recent_event_hash`
-- `last_sync`
-- `last_event_hash`
-- `event_type`
-- `event_timestamp`
-- `event_origin`
-- `event_channel`
-- `recent_chat_messages`
-- `recent_ai_insights` (até 3 itens: text, timestamp, type, origin)
-- `recent_events`
-- `network_mode` (mesh|relay|hybrid)
-- `mesh_status` (stable|unstable)
+`degradation_ladder_test.rb` proves the ladder against a real HTTP server:
+live core, dead core serving last-good with declared age, stale expiry to
+clear unavailable, declared offline file with mtime age, circuit breaker,
+timeout bound, invalid-config declaration, garbage-200 rejection.

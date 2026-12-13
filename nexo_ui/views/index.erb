@@ -33,7 +33,16 @@
         <span class="muted" id="source-mode">mode: <%= @surface_mode_label %></span>
         <span class="muted">source_type: <span id="source-type"><%= @source_type %></span></span>
         <span class="muted">last updated: <span id="last-updated"><%= Time.now.utc.strftime('%Y-%m-%d %H:%M:%S UTC') %></span></span>
+        <span class="muted">degradation: <span id="degradation-level"><%= @meta[:degradation_level] %></span></span>
+        <span class="muted">origin: <span id="data-origin"><%= @meta[:origin] %></span></span>
+        <span class="muted">fetched_at: <span id="fetched-at"><%= @meta[:fetched_at] || 'n/a' %></span></span>
+        <span class="muted">age_seconds: <span id="age-seconds"><%= @meta[:age_seconds].nil? ? 'n/a' : @meta[:age_seconds] %></span></span>
       </section>
+      <% if @meta[:core_error] %>
+        <p class="muted" id="core-error" role="alert">core_error: <%= @meta[:core_error] %><%= @meta[:error] ? " — #{@meta[:error]}" : '' %></p>
+      <% else %>
+        <p class="muted" id="core-error" role="alert" hidden></p>
+      <% end %>
 
       <section class="zone zone-core" aria-label="Primary/Core Surface">
         <div class="zone-head">
@@ -130,7 +139,11 @@
               <dt>data_source</dt><dd id="ctx-data-source"><%= @data_source %></dd>
               <dt>source_type</dt><dd id="ctx-source-type"><%= @source_type %></dd>
               <dt>adapter_status</dt><dd id="ctx-adapter-status"><%= @adapter_status %></dd>
-              <dt>peers_count</dt><dd id="ctx-peers-count"><%= @state[:peers_count] || 0 %></dd>
+              <dt>peers_count</dt><dd id="ctx-peers-count"><%= @state[:peers_count].nil? ? 'n/a' : @state[:peers_count] %></dd>
+              <dt>degradation_level</dt><dd id="ctx-degradation-level"><%= @meta[:degradation_level] %></dd>
+              <dt>origin</dt><dd id="ctx-origin"><%= @meta[:origin] %></dd>
+              <dt>age_seconds</dt><dd id="ctx-age-seconds"><%= @meta[:age_seconds].nil? ? 'n/a' : @meta[:age_seconds] %></dd>
+              <dt>audit_chain_status</dt><dd id="ctx-audit-chain-status"><%= @state[:audit_chain_status] || 'n/a' %></dd>
               <dt>mesh_status</dt><dd id="ctx-mesh-status"><%= @state[:mesh_status] || 'n/a' %></dd>
             </dl>
           </article>
