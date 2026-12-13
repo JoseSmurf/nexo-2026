@@ -190,3 +190,29 @@ Para o caminho de evolucao para sync economico sem integracao de runtime neste m
 
 - `docs/NEXO_WITNESS_DRIVEN_SYNC_V0.md`
 - `docs/NEXO_WITNESS_DRIVEN_SYNC_V0.md` (secao `SyncConvergenceHarness Guardrails` para limites de uso e nao-claims)
+
+## Divisao pelo fio (2026-12-12)
+
+A mesh foi dividida pelo fio, sem expandir escopo:
+
+- **No NEXO fica a testemunha minima** (`src/audit/witness.rs`, no nucleo,
+  inclusive no nucleo leve): uma chave independente co-assina a ancora
+  (`nexo_anchor_witness_cosignature_v1`) com memoria do ultimo estado
+  aceito (`nexo_anchor_witness_memory_v1`). So co-assina o proximo estado
+  com prova de consistencia a partir do ultimo visto (os registros entre
+  o tip lembrado e o novo tip, recalculados e ligados por hash); recusa
+  historia reescrita (mesma altura ou menor, tip diferente) e historia
+  bifurcada (altura maior que nao descende do tip lembrado). E o modelo
+  de testemunha de log de transparencia (C2SP/Sigsum) em escala pequena:
+  uma testemunha e uma memoria independente, nao consenso nem quorum.
+  Contrato de fio em `docs/NEXO_ARTIFACT_FORMAT_V1.md`.
+- **A mesh sai do nucleo leve por feature** (`mesh`, ligada por padrao e
+  pela feature `network`): `--no-default-features` compila o contrato de
+  prova sem os contratos de mesh. `DecisionCycleV0` fica onde esta,
+  protegido, sem mudanca de semantica.
+- **Recuperacao e sync nao movem agora.** O desenho para a teia
+  (NexoIA, onde o gossip ja roda) fica registrado: os contratos de
+  `RecoveryWitness`, economia de sincronizacao e diagnostico de
+  convergencia ganham runtime la, nao no NEXO. Mover e passo futuro,
+  com instrucao explicita; ate la eles seguem provados pelos testes da
+  mesh atras da feature, sem caminho de producao no NEXO.

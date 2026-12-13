@@ -12,11 +12,14 @@ name = "syntax_engine"
 path = "src/lib.rs"
 
 [features]
-default = ["server"]
+default = ["server", "mesh"]
 # Embeddable proof core: build with --no-default-features to compile only
 # engine/audit/profile/message/orchestrator/transport (serde, blake3, sha3,
 # ed25519, uuid, anyhow). The heavy edge (HTTP API, AWS, Redis, reqwest)
 # lives behind `server`, on by default so CI and production are unchanged.
+# The mesh contracts (recovery/sync/DecisionCycle) live behind `mesh`, also
+# on by default: the light core does not carry what the proof contract does
+# not use. The minimal anchor witness is in the core (audit::witness).
 server = [
     "dep:axum",
     "dep:tokio",
@@ -31,7 +34,8 @@ server = [
     "dep:aws-sdk-secretsmanager",
     "dep:redis",
 ]
-network = ["server", "dep:rusqlite", "dep:getrandom"]
+mesh = []
+network = ["server", "mesh", "dep:rusqlite", "dep:getrandom"]
 julia = []
 crypto = ["dep:chacha20poly1305", "dep:hex", "dep:getrandom"]
 devtools = []

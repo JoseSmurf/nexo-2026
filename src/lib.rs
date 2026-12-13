@@ -13,6 +13,7 @@ pub mod cli;
 #[cfg(feature = "network")]
 pub mod discovery;
 pub mod engine;
+#[cfg(feature = "mesh")]
 mod mesh;
 pub mod message;
 #[cfg(feature = "network")]
