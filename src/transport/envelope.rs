@@ -136,7 +136,25 @@ fn write_canonical_json(value: &Value, out: &mut String) -> Result<()> {
                 out.push_str("false");
             }
         }
-        Value::Number(v) => out.push_str(&v.to_string()),
+        Value::Number(v) => {
+            let text = v.to_string();
+            // Fail closed on numbers whose canonical text does not
+            // round-trip: a long integer literal that overflows u64 is
+            // held as f64, and its shortest text can reparse to a
+            // different f64, so canonicalizing twice would change the
+            // bytes (and the payload hash) silently. Found by fuzzing
+            // (`fuzz/corpus/transport_envelope/crash-canonical-number-roundtrip.json`).
+            // Stable numbers keep their exact previous canonical form.
+            if let Some(original) = v.as_f64() {
+                let reparsed = serde_json::from_str::<Value>(&text)
+                    .ok()
+                    .and_then(|value| value.as_f64());
+                if reparsed.map(f64::to_bits) != Some(original.to_bits()) {
+                    bail!("REJECTED: number does not round-trip through canonical JSON");
+                }
+            }
+            out.push_str(&text);
+        }
         Value::String(v) => out.push_str(&serde_json::to_string(v)?),
         Value::Array(values) => {
             out.push('[');
@@ -240,6 +258,38 @@ mod tests {
 
         let canonical = canonical_json_bytes(&value).expect("canonical bytes");
         assert_eq!(canonical, br#"{"a":{"a":1,"b":2},"z":1}"#);
+    }
+
+    #[test]
+    fn canonical_json_rejects_number_that_does_not_roundtrip() {
+        // Regression (fuzz crash, minimized): this 38-digit integer
+        // overflows u64, is held as f64, and its canonical text used
+        // to reparse to a different f64, so canonicalizing twice
+        // changed the payload hash silently.
+        let unstable: Value =
+            serde_json::from_str("666666666666666666616666666666666616661").expect("parses");
+        assert!(canonical_json_bytes(&unstable).is_err());
+        assert!(payload_hash_hex_from_json(&unstable).is_err());
+
+        // Stable numbers keep canonicalizing, idempotently.
+        for literal in [
+            "150000",
+            "2.5",
+            "1.1",
+            "-0.0",
+            "1e90",
+            "18446744073709551615",
+            "-9223372036854775808",
+        ] {
+            let value: Value = serde_json::from_str(literal).expect("parses");
+            let canonical = canonical_json_bytes(&value).expect("canonicalizes");
+            let reparsed: Value = serde_json::from_slice(&canonical).expect("reparses");
+            assert_eq!(
+                canonical_json_bytes(&reparsed).expect("recanonicalizes"),
+                canonical,
+                "canonical form not idempotent for {literal}"
+            );
+        }
     }
 
     #[test]

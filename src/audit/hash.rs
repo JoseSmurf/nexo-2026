@@ -1,3 +1,9 @@
+//! Trace hash (`trace_v4` framing) and `hash_algo` values.
+//!
+//! The wire contract is `docs/NEXO_ARTIFACT_FORMAT_V1.md`; this module
+//! implements that document. Framing, field order, and semantics are
+//! frozen for this schema identifier.
+
 use sha3::{
     digest::{ExtendableOutput, Update, XofReader},
     Digest as Sha3Digest, Sha3_256, Shake256,

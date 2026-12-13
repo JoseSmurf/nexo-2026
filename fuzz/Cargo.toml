@@ -1,0 +1,50 @@
+[package]
+name = "nexo-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+# Detached from the root package on purpose: fuzzing dependencies
+# (libfuzzer-sys) never enter the production lockfile or the
+# cargo-deny / supply-chain surface of the trust core.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+serde_json = "1.0"
+ed25519-dalek = "3"
+# Light core only: the parsers under attack are the embeddable proof
+# core (audit artifact, chain anchor, envelope, message), not the
+# HTTP edge.
+syntax-engine = { path = "..", default-features = false }
+
+[[bin]]
+name = "audit_record"
+path = "fuzz_targets/audit_record.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "chain_anchor"
+path = "fuzz_targets/chain_anchor.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "transport_envelope"
+path = "fuzz_targets/transport_envelope.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "canonical_message"
+path = "fuzz_targets/canonical_message.rs"
+test = false
+doc = false
+bench = false
