@@ -1,3 +1,9 @@
+//! Record hash (`audit_record_v2` framing).
+//!
+//! The wire contract is `docs/NEXO_ARTIFACT_FORMAT_V1.md`; this module
+//! implements that document. Framing, field order, and semantics are
+//! frozen for this schema identifier.
+
 use crate::audit_store::AuditRecord;
 
 fn hash_field(h: &mut blake3::Hasher, tag: &[u8], data: &[u8]) {

@@ -1,3 +1,6 @@
+// Offline audit verifier. Implements the published wire contract in
+// docs/NEXO_ARTIFACT_FORMAT_V1.md (audit_record_v2 / trace_v4 framing);
+// it is not defined by mirroring the Rust code.
 const std = @import("std");
 const schema = @import("schema.zig");
 const crypto = @import("crypto.zig");
@@ -36,7 +39,7 @@ fn stringifyJsonMinifiedAlloc(alloc: std.mem.Allocator, v: std.json.Value) ![]co
 }
 
 // Internal helper for record_hash validation:
-// Mirrors Rust `src/audit/record.rs::compute_record_hash` (schema: audit_record_v2).
+// Implements `audit_record_v2` framing per docs/NEXO_ARTIFACT_FORMAT_V1.md.
 // Wired into verify only when `record_hash` is present and non-null.
 fn computeRecordHashV2Hex(alloc: std.mem.Allocator, root_obj: std.json.ObjectMap) ![]u8 {
     var hasher = crypto.Hasher.init(.blake3);
@@ -144,9 +147,9 @@ fn hashCanonicalBytes(
     return hasher.finalAlloc(alloc);
 }
 
-// Canonicalization note:
-// Rust hashes semantic trace entries (schema tag + framed fields), not raw JSON bytes.
-// We intentionally mirror that exact ordered framing and never reorder trace entries.
+// Canonicalization note (docs/NEXO_ARTIFACT_FORMAT_V1.md):
+// The contract hashes semantic trace entries (schema tag + framed fields),
+// not raw JSON bytes. Never reorder trace entries.
 fn hashTraceItems(hasher: *crypto.Hasher, trace_arr: std.json.Array) !void {
     for (trace_arr.items) |item| {
         switch (item) {

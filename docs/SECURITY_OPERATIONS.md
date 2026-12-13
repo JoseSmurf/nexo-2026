@@ -299,6 +299,7 @@ Offline verification (authoritative for persisted artifacts):
 Interpretation:
 
 - Zig is authoritative for persisted artifact schema/hash/chain checks.
+- The format both verifiers implement is [NEXO_ARTIFACT_FORMAT_V1.md](NEXO_ARTIFACT_FORMAT_V1.md).
 - Zig cannot prove that a never-persisted event existed.
 
 Persistence-outcome decision table:

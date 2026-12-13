@@ -1,0 +1,485 @@
+# NEXO Artifact Format v1
+
+## Status and authority
+
+This document is the published, versioned contract for the NEXO audit
+artifact and its signed chain-tip anchor. It is the source of truth for
+third-party readers and verifiers: the Rust writer/verifier and the
+offline Zig verifier implement this document, not each other. If code and
+this document disagree, that is a defect in one of them; it must be
+reported and fixed in the same change, never silently tolerated.
+
+This document describes the format as implemented today. It does not
+change runtime, storage, or verifier behavior. Sections marked
+**rule** are binding on future format changes; sections marked
+**today** describe current behavior, including its known gaps.
+
+Related context:
+
+- [Audit Contract Baseline v1](NEXO_AUDIT_CONTRACT_BASELINE_V1.md) — what
+  the evidence proves and does not prove
+- [Operational Flow](OPERATIONAL_FLOW.md)
+- [Security Operations](SECURITY_OPERATIONS.md)
+- [README](../README.md)
+
+Non-claims: this format proves integrity and (with the anchor) authorship
+of persisted records. It does not prove global truth, consensus, that
+external facts are true, that no event was lost before persistence, or
+full replay of the original request.
+
+## The two files
+
+| File | Content | Version identifier |
+| --- | --- | --- |
+| `<audit>.jsonl` | One audit record per line, UTF-8 JSON, lines separated by `\n` | `audit_record_v2` (record hash framing) and `trace_v4` (trace hash framing) |
+| `<audit>.jsonl.anchor.json` | One JSON object: the signed chain-tip anchor sidecar | `nexo_audit_chain_anchor_v1` in its `schema` field |
+| witness co-signature (sidecar, operator-chosen name) | One JSON object: an independent witness co-signing the anchor with memory of the last state it accepted | `nexo_anchor_witness_cosignature_v1` in its `schema` field |
+| witness memory (witness-local file) | One JSON object: the last state the witness co-signed | `nexo_anchor_witness_memory_v1` in its `schema` field |
+
+Blank lines in the JSONL file are skipped by both verifiers. The Rust
+writer terminates the file with a trailing newline.
+
+**Today (known gap):** a record line carries no explicit `schema` field.
+Its version is identified by the framing tags inside its hashes
+(`audit_record_v2`, `trace_v4`) and by the `hash_algo` field. A reader
+therefore identifies a v1 record by shape plus successful hash
+recomputation, not by a declared version.
+
+**Rule:** every future file or record format in this family declares its
+version explicitly in the file itself, as the anchor already does with
+`schema`. A reader that meets a version it does not implement must fail
+closed with an explicit "unknown version" error. It must never guess,
+never fall back to a similar version, and never read the data under
+wrong semantics in silence.
+
+## Audit record (`audit_record_v2`)
+
+One JSON object per line. Field order in the line is the writer's
+serialization order shown below; readers must not depend on JSON object
+key order except for `trace_json` hashing (see below).
+
+| Field | JSON type | Presence | Meaning |
+| --- | --- | --- | --- |
+| `request_id` | string | required | Request identifier / replay nonce |
+| `calc_version` | string or null | optional | Calculation version; missing/null hashes as `""` |
+| `profile_name` | string | required | Selected rule profile name |
+| `profile_version` | string | required | Selected rule profile version |
+| `timestamp_utc_ms` | unsigned integer | required | Auth/header timestamp, milliseconds since Unix epoch |
+| `user_id` | string | required | Request user identifier |
+| `amount_cents` | unsigned integer | required | Amount in cents |
+| `risk_bps` | unsigned integer, fits `u16` | required | Risk score in basis points |
+| `final_decision` | string | required | One of `Approved`, `Flagged`, `Blocked` |
+| `trace` | array | required, non-empty | Persisted decision trace (below) |
+| `audit_hash` | lowercase hex string | required | Hash of the trace under `trace_v4` framing |
+| `hash_algo` | string | required in practice; Rust reader defaults a missing field to `blake3` | Algorithm of `audit_hash` (below) |
+| `sha3_shadow` | string or null | optional, omitted when null | Legacy-named shadow hash; protected by `record_hash`, not recomputed by Zig today |
+| `prev_record_hash` | lowercase hex string (64) or null | present on the current append path | Previous record's `record_hash`; null on the first record |
+| `record_hash` | lowercase hex string (64) or null | present on the current append path | Hash of this record under `audit_record_v2` framing |
+
+### Trace shape
+
+`trace` is an ordered array; order is semantic and must never be
+rearranged. Each item is one of:
+
+- the string `"Approved"`, or
+- a single-key object `{"FlaggedForReview": {…}}` or
+  `{"Blocked": {…}}` whose payload has exactly the semantic fields
+  `rule_id` (string), `reason` (string), `severity` (one of `Baixa`,
+  `Alta`, `Grave`, `Critica`), `measured` (unsigned integer), and
+  `threshold` (unsigned integer).
+
+`final_decision` must agree with the trace: `Blocked` if any item is
+`Blocked`, else `Flagged` if any item is `FlaggedForReview`, else
+`Approved`. A verifier must reject a record where they disagree.
+
+### Framing primitive
+
+Both hashes use the same length-prefixed field framing, so no field
+boundary is ambiguous:
+
+```text
+hash_field(tag, data) = u32_le(len(tag)) || tag || u32_le(len(data)) || data
+```
+
+`u32_le` / `u64_le` / `u16_le` are little-endian encodings. Strings are
+hashed as their UTF-8 bytes.
+
+### `audit_hash` — `trace_v4` framing
+
+Feed into the hash named by `hash_algo`, in this exact order:
+
+1. `hash_field("schema", "trace_v4")`
+2. For each trace item, in order:
+   - `Approved` → `hash_field("D:A", "")`
+   - `FlaggedForReview` → `hash_field("D:F", rule_id)`,
+     `hash_field("R", reason)`, severity rank as one byte
+     (`Baixa=0`, `Alta=1`, `Grave=2`, `Critica=3`),
+     `u64_le(measured)`, `u64_le(threshold)`
+   - `Blocked` → same, with `hash_field("D:B", rule_id)`
+
+Supported `hash_algo` values and `audit_hash` hex lengths:
+
+| `hash_algo` | Output | Hex length | Status |
+| --- | --- | --- | --- |
+| `blake3` | BLAKE3, 32 bytes | 64 | Emitted by runtime |
+| `shake256-256` | SHAKE256, 32 bytes | 64 | Emitted by runtime |
+| `shake256-384` | SHAKE256, 48 bytes | 96 | Emitted by runtime |
+| `shake256-512` | SHAKE256, 64 bytes | 128 | Emitted by runtime |
+| `shake256-512+blake3-256` | SHAKE256 64 bytes ‖ BLAKE3 32 bytes, concatenated in that order | 192 | Emitted by runtime |
+| `sha3-256` | SHA3-256, 32 bytes | 64 | Legacy: verifier-only, never emitted; Zig rejects it unless `NEXO_ZIG_LEGACY_SHA3_256` is set |
+| `blake3-256` | BLAKE3, 32 bytes | 64 | Accepted by the Zig verifier only; never emitted by Rust |
+
+An unknown `hash_algo`, or an `audit_hash` that is not lowercase hex of
+the algorithm's length, is a schema error: fail closed.
+
+### `record_hash` — `audit_record_v2` framing
+
+Always BLAKE3, 32 bytes, lowercase hex (64 chars). Feed in this exact
+order:
+
+1. `hash_field("schema", "audit_record_v2")`
+2. `hash_field("request_id", request_id)`
+3. `hash_field("profile_name", profile_name)`
+4. `hash_field("profile_version", profile_version)`
+5. `hash_field("calc_version", calc_version or "")`
+6. `hash_field("user_id", user_id)`
+7. `hash_field("audit_hash", audit_hash)`
+8. `hash_field("hash_algo", hash_algo)`
+9. `hash_field("sha3_shadow", sha3_shadow or "")`
+10. `hash_field("final_decision", final_decision)`
+11. `hash_field("trace_json", trace_json)` where `trace_json` is the
+    minified JSON serialization of the `trace` value with object keys
+    in lexicographic (sorted) order, as the Rust writer emits it
+12. `hash_field("prev_record_hash", prev_record_hash or "")`
+13. `u64_le(timestamp_utc_ms)`
+14. `u64_le(amount_cents)`
+15. `u16_le(risk_bps)`
+
+`record_hash` does not cover itself. Optional string fields hash as the
+empty string when missing or null; any other JSON type for them is a
+schema error.
+
+**Today (known sharp edge):** the Rust verifier re-serializes `trace`
+with sorted keys, while the Zig verifier re-serializes it preserving
+the key order found in the file. For artifacts written by Rust the two
+agree, because the writer emits sorted keys. A third-party writer must
+emit trace payload keys in sorted order (`measured`, `reason`,
+`rule_id`, `severity`, `threshold`) so both verifiers recompute the
+same `record_hash`.
+
+### Chain rules
+
+- The first record has `prev_record_hash` null.
+- Every later record's `prev_record_hash` equals the previous record's
+  `record_hash`.
+- Retention may truncate old records from the head of the file; the
+  first retained record then points at a record no longer in the file.
+  A truncated file still verifies record-by-record, but chain
+  verification from the head proves continuity only within the retained
+  window.
+
+**Today:** Rust startup preflight enforces all chain rules including
+first-record null. Zig base mode checks `record_hash` only when present
+and non-null (legacy fixtures without it still verify); Zig
+`--require-chain` requires `record_hash` and continuity, but is more
+permissive than Rust about the first record's `prev_record_hash`
+(missing/null/valid-hex all accepted). Closing that difference is an
+open contract decision, recorded in the baseline document.
+
+**Today:** Zig also accepts an optional `trace_bytes` field (base64)
+that Rust never emits; when present, Zig requires its hash to equal the
+semantic trace hash. It is not part of the writer contract.
+
+## Signed anchor (`nexo_audit_chain_anchor_v1`)
+
+The hash chain proves internal consistency, not authorship: anyone who
+can rewrite the whole JSONL can recompute every hash. The anchor binds
+the chain tip to an operator Ed25519 key. It lives in the sidecar file
+`<audit>.jsonl.anchor.json`, one JSON object:
+
+| Field | JSON type | Meaning |
+| --- | --- | --- |
+| `schema` | string | Exactly `nexo_audit_chain_anchor_v1` |
+| `tip_record_hash` | lowercase hex string (64) | `record_hash` of the last record in the file |
+| `record_count` | unsigned integer | Number of records currently in the file (retained window, after any truncation) |
+| `anchored_at_utc_ms` | unsigned integer | Anchor time; on the append path, the appended record's `timestamp_utc_ms` |
+| `public_key_hex` | lowercase hex string (64) | Ed25519 verifying key, 32 bytes |
+| `key_id` | lowercase hex string (32) | Identifier derived from `public_key_hex` (below). Optional only for compatibility: anchors written before key rotation have no `key_id`. The current writer always emits it |
+| `rotations` | array of rotation objects | Signed key-rotation chain from the verifier's root key to `public_key_hex` (below). Omitted when empty, as in every pre-rotation anchor |
+| `signature_hex` | lowercase hex string (128) | Ed25519 signature, 64 bytes |
+
+`key_id` and `rotations` are an additive evolution within
+`nexo_audit_chain_anchor_v1` under compatibility rule 2: no existing
+field, framing, or hash changed, and the signed message below is
+byte-identical to the pre-rotation format. An old reader ignores both
+fields; it then accepts an anchor only under the exact key it expects,
+so a rotated anchor presented to an old reader expecting the root key
+fails closed, and one expecting the new key directly verifies as
+before. A new reader must keep accepting anchors with neither field
+(legacy shape) under the root key, and must refuse a legacy-shaped
+anchor under any other key: absence of a rotation chain is never a
+rotation.
+
+### `key_id` derivation
+
+`key_id` is derived from the public key alone, so any verifier can
+recompute it and no registry can disagree with it: the first 16 bytes
+(128 bits, 32 lowercase hex chars) of BLAKE3 over
+
+```text
+u32_le(len("nexo_audit_chain_anchor_v1:key_id")) || "nexo_audit_chain_anchor_v1:key_id"
+|| u32_le(32) || public_key_bytes
+```
+
+When `key_id` is present it must equal this derivation from
+`public_key_hex` exactly; a mismatch is a verification failure, even
+though `key_id` is not itself inside the signed message, because the
+derivation binds it to the key the signature is checked against.
+
+The signed message is domain-separated and length-prefixed:
+
+```text
+u32_le(len("nexo_audit_chain_anchor_v1")) || "nexo_audit_chain_anchor_v1"
+|| u32_le(len(tip_record_hash)) || tip_record_hash   (hex text bytes)
+|| u64_le(record_count)
+|| u64_le(anchored_at_utc_ms)
+```
+
+Verification is fail-closed and requires the expected public key (the
+root key) from outside the file. A verifier must reject, with an
+explicit error, when: the `schema` is anything else;
+`tip_record_hash` or `record_count` differs from the current file;
+`key_id` is present and does not match its derivation; the signature
+is not 64 bytes of valid hex; or Ed25519 verification (strict:
+non-canonical or small-order components are refused) fails. There is
+no partial or best-effort acceptance.
+
+The anchor's own key is accepted only if it *is* the root key or is
+reached from the root key by the signed rotation chain below. A
+self-consistent anchor signed by another key with no chain — an
+unsigned jump — is rejected.
+
+### Key rotation (`nexo_audit_chain_anchor_rotation_v1`)
+
+Rotation replaces the signing key without replacing the verifier's
+trust: the verifier keeps expecting the original root key out of band,
+and the anchor carries the proof that each successor was named by its
+predecessor. Each element of `rotations` is one step:
+
+| Field | JSON type | Meaning |
+| --- | --- | --- |
+| `schema` | string | Exactly `nexo_audit_chain_anchor_rotation_v1` |
+| `previous_key_id` | lowercase hex string (32) | `key_id` derivation of `previous_public_key_hex` |
+| `previous_public_key_hex` | lowercase hex string (64) | The key signing this step |
+| `new_key_id` | lowercase hex string (32) | `key_id` derivation of `new_public_key_hex` |
+| `new_public_key_hex` | lowercase hex string (64) | The successor key being named |
+| `rotated_at_utc_ms` | unsigned integer | When the rotation takes effect |
+| `new_key_valid_until_utc_ms` | unsigned integer, optional | End of the new key's declared validity window; omitted means the rotation declares no expiry |
+| `signature_hex` | lowercase hex string (128) | Ed25519 signature by the *previous* key |
+
+The signed rotation message is domain-separated and length-prefixed:
+
+```text
+u32_le(len("nexo_audit_chain_anchor_rotation_v1")) || "nexo_audit_chain_anchor_rotation_v1"
+|| u32_le(len(previous_public_key_hex)) || previous_public_key_hex   (hex text bytes)
+|| u32_le(len(new_public_key_hex)) || new_public_key_hex             (hex text bytes)
+|| u32_le(len(previous_key_id)) || previous_key_id
+|| u32_le(len(new_key_id)) || new_key_id
+|| u64_le(rotated_at_utc_ms)
+|| presence byte (1 if new_key_valid_until_utc_ms present, else 0)
+|| u64_le(new_key_valid_until_utc_ms or 0)
+```
+
+A verifier must reject the anchor, with an explicit error, when any
+step: has another `schema`; does not start at the previous step's new
+key (the first step must start at the root key — a dropped, swapped,
+or foreign step breaks the chain); names its own previous key or
+reuses any earlier key in the chain; carries a `key_id` that does not
+match its derivation; is out of time order (`rotated_at_utc_ms`
+decreasing along the chain); declares a validity window ending at or
+before its own rotation; rotates after the previous key's declared
+window ended; or has a signature that is not 64 bytes of valid hex or
+fails strict Ed25519 verification under the previous key. The chain
+must end exactly at the anchor's `public_key_hex`; the anchor must
+not be anchored before the last rotation took effect, nor after the
+last key's declared window ends.
+
+Anchors signed by an old key before rotation keep verifying under
+that key as root, with no chain: rotation does not retroactively
+invalidate the past, and the past does not bless the future without
+the signed steps.
+
+**Today (writer behavior):** the production append path carries the
+existing sidecar's rotation chain into every refreshed anchor, and
+refuses the append — before writing the record — if the configured
+signing key differs from the key that signed the existing anchor or
+the existing sidecar is malformed. Swapping the configured key is
+therefore never an unsigned jump; the only way across is an explicit
+signed re-anchoring of the current tip under the new key
+(`AuditStore::rotate_anchor`), which first requires the existing
+anchor to verify against the current tip under the previous key.
+There is no HTTP endpoint or new configuration for rotation: the
+operator performs it with both keys in hand, then configures the new
+key through the existing anchor-key configuration. Losing the old
+key before rotating means the chain cannot be extended; re-bootstrapping
+trust under a new root is an out-of-band operator decision, never
+something the format does silently.
+
+**Today (known gaps):** the root key is still supplied by the
+operator out of band, and rotation cadence and expiry policy are
+operator decisions the format records but does not impose. The Zig
+verifier does not verify the anchor or its rotation chain; anchor
+verification is Rust today. Both are recorded limits, not silent
+behavior.
+
+### Anchor witness (`nexo_anchor_witness_cosignature_v1`)
+
+The anchor binds one tip to the operator key; it does not prove the
+operator never showed a different history to someone else. An
+independent witness closes that gap with memory, the way
+transparency-log witnesses do (C2SP/Sigsum model) at this scale: the
+witness remembers the last state it co-signed and only co-signs a new
+anchor when the presenter proves consistency from that remembered
+state. One witness is one independent memory — not consensus, not a
+quorum, not global truth. A client that wants k-of-n collects
+co-signatures from n witnesses and decides its own k; the format
+records each co-signature separately and imposes no quorum.
+
+The consistency proof is the extension itself: the records after the
+remembered tip, in order, ending at the anchored tip. The witness
+recomputes every `record_hash` (`audit_record_v2` framing), requires
+each `prev_record_hash` to link to its predecessor, and requires the
+first extension record to descend from the remembered tip. On first
+contact (no memory) the extension must be the whole chain from
+genesis (first record with `prev_record_hash` null); a witness never
+blesses a tip whose history it has not seen. Re-co-signing the exact
+remembered state takes an empty extension. The witness refuses,
+fail-closed and without moving its memory, when: the anchor does not
+verify under the expected root key (rotation chain included); the
+anchor height is below the remembered height, or equal with a
+different tip (rewritten history); the height is greater but the
+extension does not descend from the remembered tip or does not cover
+the growth (forked history); any extension record does not recompute
+or link; the chain is empty; or witness time predates the anchor or
+moves backwards against memory.
+
+A co-signature is one JSON object:
+
+| Field | JSON type | Meaning |
+| --- | --- | --- |
+| `schema` | string | Exactly `nexo_anchor_witness_cosignature_v1` |
+| `tip_record_hash` | lowercase hex string (64) | The co-signed anchor's tip |
+| `record_count` | unsigned integer | The co-signed anchor's height |
+| `anchor_public_key_hex` | lowercase hex string (64) | The anchor's signing key (after any rotation) |
+| `anchor_signature_hex` | lowercase hex string (128) | The anchor's signature, binding this co-signature to that exact anchor |
+| `previous_record_count` | unsigned integer | Height consistency was proved from; 0 means genesis |
+| `previous_tip_record_hash` | lowercase hex string (64), optional | Remembered tip consistency was proved from; omitted exactly when `previous_record_count` is 0 |
+| `witness_public_key_hex` | lowercase hex string (64) | The witness's Ed25519 verifying key |
+| `witness_key_id` | lowercase hex string (32) | Same `key_id` derivation as the anchor, applied to the witness key |
+| `witnessed_at_utc_ms` | unsigned integer | When the witness co-signed |
+| `signature_hex` | lowercase hex string (128) | Ed25519 signature by the witness key |
+
+The signed message is domain-separated and length-prefixed:
+
+```text
+u32_le(len("nexo_anchor_witness_cosignature_v1")) || "nexo_anchor_witness_cosignature_v1"
+|| u32_le(len(tip_record_hash)) || tip_record_hash           (hex text bytes)
+|| u32_le(len(anchor_public_key_hex)) || anchor_public_key_hex
+|| u32_le(len(anchor_signature_hex)) || anchor_signature_hex
+|| u32_le(len(witness_public_key_hex)) || witness_public_key_hex
+|| u32_le(len(witness_key_id)) || witness_key_id
+|| u64_le(record_count)
+|| u64_le(previous_record_count)
+|| presence byte (1 if previous_tip_record_hash present, else 0)
+|| u32_le(len(previous_tip_record_hash or "")) || previous_tip_record_hash or ""
+|| u64_le(witnessed_at_utc_ms)
+```
+
+Verification is fail-closed and requires the expected witness key
+from outside the file: schema, tip, height, anchor key and anchor
+signature must match the anchor presented; `previous_record_count`
+must not exceed `record_count`, must carry a previous tip exactly
+when it is non-zero, and at equal height that tip must be the
+anchored tip; `witness_key_id` must match its derivation; strict
+Ed25519 verification must pass. A co-signature cannot be transplanted
+onto a different anchor.
+
+Witness memory is one JSON object (`nexo_anchor_witness_memory_v1`):
+`schema`, `anchor_root_public_key_hex` (the root key watched),
+`witness_public_key_hex` (the witness's own key),
+`last_record_count`, `last_tip_record_hash`, and
+`last_witnessed_at_utc_ms`. It is written to a sibling temp file and
+renamed over the target. Restoring a missing file means first
+contact; a present but malformed, wrong-schema, or foreign memory
+(different witness key or anchor root) fails closed — the witness
+never silently forgets what it already co-signed.
+
+**Today (known gaps):** there is no HTTP endpoint, configuration, or
+production wiring for the witness yet; it is a core library contract
+(`audit::witness`, present in the light core) exercised by tests. The
+Zig verifier does not verify co-signatures. Both are recorded limits,
+not silent behavior.
+
+## Compatibility rules
+
+These rules bind every future change to this format family.
+
+1. **Version in every file.** New formats declare an explicit version
+   identifier in the file. Existing identifiers (`audit_record_v2`,
+   `trace_v4`, `nexo_audit_chain_anchor_v1`) are immutable: their
+   framing, field set, field order, types, and semantics never change.
+2. **Additive evolution only, within a version.** A compatible change
+   may add an optional field that old readers can ignore without
+   changing the meaning of existing fields or hashes. Anything else —
+   removing or renaming a field, changing a type, changing framing,
+   order, hash, or semantics — is a new version with a new identifier.
+3. **Unknown version fails closed.** A reader that meets a schema,
+   `hash_algo`, trace variant, severity, or `final_decision` it does
+   not implement rejects the artifact explicitly. It never guesses and
+   never reads wrong in silence.
+4. **Unknown fields.** Today both verifiers ignore unknown JSON fields
+   (the Rust writer preserves existing lines verbatim on append, so
+   unknown fields in old records survive; it does not invent or carry
+   them into new records). **Rule:** a tool that rewrites an artifact
+   must either preserve unknown fields exactly or refuse to rewrite.
+   Ignoring a field for verification is allowed only when the field is
+   outside the hash contract; a field inside a hash is never ignorable.
+5. **Backward compatibility.** A new reader must keep verifying
+   artifacts written under every version it claims to support,
+   including legacy fixtures. Dropping a version is an explicit,
+   documented decision, never a side effect.
+6. **Forward compatibility.** A writer must not emit a version or field
+   that deployed verifiers would misread. When in doubt, emit the older
+   version.
+7. **One change, all surfaces.** A format change updates this document,
+   the Rust implementation, the Zig verifier, and the fixtures in the
+   same change, with golden hashes proving the new behavior. The
+   docs-consistency check fails if the schema identifiers in this
+   document and in the code drift apart.
+
+## Golden vectors
+
+Committed fixtures pin this contract; a conforming verifier must accept
+them and recompute these hashes:
+
+- `fixtures/audit_chain_sample.jsonl` — two chained records;
+  `audit_hash` `bf5cfda1e218837d2f8a597f8011b4096a38e8578db23ef6aeeede292b4649f3`
+  (`blake3`), first `record_hash`
+  `fa75306f29d04f6aafcec77d7dfceb7b44386284e87df8b8c51f5071d01d663f`,
+  second record's `prev_record_hash` equal to it.
+- `fixtures/audit_sample.jsonl`, `fixtures/audit_sample_blocked.jsonl` —
+  base-mode records without chain fields.
+- `fixtures/audit_rust_blake3.jsonl`, `fixtures/audit_rust_shake512.jsonl`,
+  `fixtures/audit_rust_hybrid.jsonl` — Rust-generated records per
+  algorithm family.
+
+Verification commands:
+
+```bash
+cd tools/zig
+zig build run -- verify ../../fixtures/audit_sample.jsonl
+zig build run -- verify --require-chain ../../fixtures/audit_chain_sample.jsonl
+```
+
+Zig exit codes: `0` ok, `2` schema invalid, `3` tampering detected,
+`4` I/O error, `5` mixed schema and tampering failures.

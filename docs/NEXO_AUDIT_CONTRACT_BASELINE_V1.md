@@ -11,6 +11,8 @@ It does not claim that every original request input can be reconstructed or re-e
 
 Related context:
 
+- [Artifact Format v1](NEXO_ARTIFACT_FORMAT_V1.md) — the published wire contract (schemas, framing, compatibility rules) this baseline interprets
+
 - [AGENTS.md](../AGENTS.md)
 - [README.md](../README.md)
 - [NEXO Test Matrix](NEXO_TEST_MATRIX.md)

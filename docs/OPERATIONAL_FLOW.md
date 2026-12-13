@@ -6,6 +6,9 @@ This guide describes the day-to-day operational path of the current NEXO system:
 
 It is intentionally focused on the current production-shaped path already present in the repository.
 
+The audit artifact and anchor wire format is specified in
+[NEXO_ARTIFACT_FORMAT_V1.md](NEXO_ARTIFACT_FORMAT_V1.md).
+
 ## 1. Operational flow
 
 ### 1.1 Request intake
