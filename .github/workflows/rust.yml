@@ -24,6 +24,19 @@ jobs:
         version: '1.12'
     - name: Instantiate Julia project
       run: julia --project=./julia -e 'using Pkg; Pkg.instantiate()'
+    # The consistency script measures counters by running each suite
+    # (cargo test --list, Julia runtests, zig test); cargo ships with the
+    # runner image, Zig does not.
+    - name: Install Zig 0.16.0 (offline audit verifier)
+      run: |
+        set -euo pipefail
+        ZIG_VERSION="0.16.0"
+        ZIG_DIR="$RUNNER_TEMP/zig-${ZIG_VERSION}"
+        curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz" -o "$RUNNER_TEMP/zig.tar.xz"
+        mkdir -p "$ZIG_DIR"
+        tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$ZIG_DIR" --strip-components=1
+        echo "$ZIG_DIR" >> "$GITHUB_PATH"
+        "$ZIG_DIR/zig" version
     - name: Verify README consistency
       run: scripts/check_readme_consistency.sh
 
