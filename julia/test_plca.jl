@@ -225,7 +225,21 @@ include("plca_bridge.jl")
 
     @testset "15) assinatura Julia == assinatura Rust (contrato canônico)" begin
         root = normpath(joinpath(@__DIR__, ".."))
+        # Cargo is often installed under ~/.cargo/bin without being on PATH
+        # (rustup default); a missing PATH entry must not read as a broken
+        # signature contract. The test still fails closed if no cargo exists.
         cargo_bin = Sys.which("cargo")
+        if cargo_bin === nothing
+            for candidate in (
+                joinpath(homedir(), ".cargo", "bin", "cargo"),
+                joinpath(homedir(), ".cargo", "bin", "cargo.exe"),
+            )
+                if isfile(candidate)
+                    cargo_bin = candidate
+                    break
+                end
+            end
+        end
         @test cargo_bin !== nothing
         cargo_bin === nothing && return
 

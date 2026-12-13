@@ -52,6 +52,13 @@ This pack is intentionally scoped to local, inspectable evidence. It does not cl
 - `RecoveryWitness`
   - Proves deterministic, read-only local continuity evidence.
   - Does not auto-decide restore/rejoin runtime behavior.
+- Anchor witness (`audit::witness`, in the core including the light core)
+  - An independent key co-signs the chain-tip anchor with memory of the
+    last state it accepted, only with a consistency proof from that
+    state; rewritten or forked history is refused.
+  - One witness is one independent memory, not consensus or a quorum.
+  - Contract: `docs/NEXO_ARTIFACT_FORMAT_V1.md`
+    (`nexo_anchor_witness_cosignature_v1`).
 - `RelayNeutralityProof`
   - Proves relay passivity through signature rejection, dedup, and operational ordering checks.
   - Does not grant semantic authority to relay or prove causal/global ordering.
@@ -62,6 +69,11 @@ See:
 - [`docs/NEXO_MESH_ARCHITECTURE_NOTES.md`](docs/NEXO_MESH_ARCHITECTURE_NOTES.md)
 - [`docs/NEXO_MESH_NODE_IDENTITY_AND_LIFECYCLE.md`](docs/NEXO_MESH_NODE_IDENTITY_AND_LIFECYCLE.md)
 - [`docs/NEXO_MESH_NODE_AND_SYNC_CONTRACT.md`](docs/NEXO_MESH_NODE_AND_SYNC_CONTRACT.md)
+
+The mesh contracts (recovery, sync, `DecisionCycleV0`) live behind the
+`mesh` Cargo feature, on by default and with `network`; the embeddable
+light core (`--no-default-features`) compiles the proof contract —
+anchor and witness included — without them.
 
 ## Start Here
 
@@ -168,7 +180,7 @@ powershell -ExecutionPolicy Bypass -File scripts/evidence_pack_quick_v1.ps1
 Related docs:
 - [`examples/basic_decision_flow.md`](examples/basic_decision_flow.md)
 - [`examples/flagged_decision_flow.md`](examples/flagged_decision_flow.md)
-- [`RELEASE_PLAN_v0.2.0.md`](RELEASE_PLAN_v0.2.0.md)
+- [`RELEASE_PLAN_v1.6.1.md`](RELEASE_PLAN_v1.6.1.md)
 
 ## Audit Inspection
 
@@ -472,20 +484,37 @@ These fields let the UI reflect the core truth directly instead of inferring cap
 
 ## UI modes
 
-- `connected to core`
+The Ruby cover (`nexo_ui/`) reads the real `/api/state`, declares the age
+and origin of every datum (`degradation_level`, `origin`, `fetched_at`,
+`age_seconds`, per-field `provenance`), and degrades down an honest ladder.
+Simulated state is never shown as real.
+
+- `connected to core (live)`
   - The dashboard is reading live state from Rust.
   - Chat send can succeed only if the core also reports chat capability as available.
-- `offline local state`
-  - The dashboard is reading local file/SQLite state without a writable core path.
-  - Chat send is read-only in this mode.
-- `offline mode`
-  - The dashboard could not reach a real source and is showing fallback state.
-  - This is not a writable core-backed mode.
-- `demo mode`
-  - Manual simulation is active in the UI layer.
-  - Actions update demo state only and do not mutate the core.
+- `core unreachable — showing last good state` (`stale_last_good`)
+  - The core died; the last live snapshot is served with its age declared
+    (bounded by `NEXO_CORE_STALE_MAX_SECONDS`, default 300s), read-only.
+- `core unreachable — offline local state` (`degraded_offline`)
+  - Declared local file/SQLite state, aged by file mtime. Chat send is read-only.
+- `core unavailable — no state to show` (`unavailable`, HTTP 503)
+  - Nothing honest to show: clear error, `unknown`/empty fields, no simulation.
+  - A timeout (`NEXO_CORE_TIMEOUT_MS`) and circuit breaker keep a dead or
+    hung core from stalling the cover.
+- `demo mode (simulated)`
+  - Manual simulation via `POST /api/simulate` only, labelled simulated in
+    every field's provenance. Actions update demo state only and do not
+    mutate the core.
 
 ## Audit and hashing
+
+The published, versioned contract for the audit artifact and its signed
+chain-tip anchor is [docs/NEXO_ARTIFACT_FORMAT_V1.md](docs/NEXO_ARTIFACT_FORMAT_V1.md)
+(`audit_record_v2`, `trace_v4`, `nexo_audit_chain_anchor_v1`,
+`nexo_audit_chain_anchor_rotation_v1`,
+`nexo_anchor_witness_cosignature_v1`, `nexo_anchor_witness_memory_v1`).
+Rust and Zig
+implement that document; if code and document disagree, it is a defect.
 
 ### Basic
 
@@ -528,6 +557,9 @@ Record-level fields:
 - If present, `shadow_hash_algo` declares the real shadow algorithm used.
 
 ## Zig verifier
+
+The Zig verifier implements [docs/NEXO_ARTIFACT_FORMAT_V1.md](docs/NEXO_ARTIFACT_FORMAT_V1.md)
+offline; it is not defined by mirroring the Rust code.
 
 Run locally:
 
@@ -674,10 +706,19 @@ Use `.env.example` provider sections as the canonical reference for required var
   - `GET /audit/recent?limit=50` (admin-gated)
   - `GET /security/status` (admin-gated)
 - Rule profiles include 9 jurisdictions/currencies/regulators.
-- Rust tests: 440
-- Julia tests: 126
+- Version: 1.6.1
+- Rust tests: 467
+- Julia tests: 218
 - Zig tests: 21
-- Total tests: 587
+- Total tests: 706
+- The version above lives in `Cargo.toml` and the test counters are
+  measured (`cargo test --all-features -- --list`, every Julia testset in
+  `julia/test/runtests.jl`, `zig test src/verify.zig` in `tools/zig`);
+  `scripts/check_readme_consistency.sh` fails if this copy drifts.
+- Contract fuzzing: `fuzz/` holds cargo-fuzz targets over the audit
+  record, chain anchor, transport envelope and canonical message
+  parsers (see `fuzz/README.md`); deterministic property tests over
+  the same parsers run in `tests/contract_properties.rs`.
 - Tech stack:
   - Rust (core engine + API)
   - BLAKE3 + SHAKE256 (audit hash, with deterministic hybrid mode in INCIDENT)

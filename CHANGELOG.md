@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.2.0 - Draft
+## v1.6.1 - Draft
 
 ### Included in first public release
 - Deterministic `POST /evaluate` API flow with signed requests.

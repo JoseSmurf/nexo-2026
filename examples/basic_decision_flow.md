@@ -86,4 +86,4 @@ The minimal public verification flow is:
 
 `request -> engine evaluation -> decision trace -> audit hash -> audit record -> Zig verification`
 
-This is the smallest complete path NEXO exposes for `v0.2.0`.
+This is the smallest complete path NEXO exposes for `v1.6.1`.

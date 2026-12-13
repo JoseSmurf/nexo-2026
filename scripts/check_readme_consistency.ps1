@@ -74,20 +74,53 @@ if ([regex]::IsMatch($readmeText, "(?m)^[\s]*-[\s]*BLAKE3 \+ SHA3-256")) {
     throw "README still contains deprecated runtime tech stack line with SHA3-256."
 }
 
-$actualRust = [int]((Get-ChildItem (Join-Path $repoRoot "src") -Recurse -Filter *.rs | Select-String -Pattern '#\[tokio::test\]|#\[test\]' | Measure-Object).Count)
-$actualZig = [int]((Get-ChildItem (Join-Path $repoRoot "tools\zig\src") -Recurse -Filter *.zig | Select-String -Pattern '^test "' | Measure-Object).Count)
+# Single source of truth, mirroring check_readme_consistency.sh:
+# version lives in Cargo.toml; counters are measured by running each suite.
+$cargoToml = Get-Content (Join-Path $repoRoot "Cargo.toml") -Raw
+$cargoVersionMatch = [regex]::Match($cargoToml, "(?ms)^\[package\].*?^version\s*=\s*`"([^`"]+)`"")
+if (-not $cargoVersionMatch.Success) { throw "Could not parse [package] version from Cargo.toml." }
+$cargoVersion = $cargoVersionMatch.Groups[1].Value
+$readmeVersionMatch = [regex]::Match($readmeText, "(?m)^- Version: ([0-9]+\.[0-9]+\.[0-9]+)\r?$")
+if (-not $readmeVersionMatch.Success) { throw "README version line not found or malformed." }
+if ($readmeVersionMatch.Groups[1].Value -ne $cargoVersion) {
+    throw "Version drift: README Version=$($readmeVersionMatch.Groups[1].Value) but Cargo.toml version=$cargoVersion"
+}
+$changelogText = Get-Content (Join-Path $repoRoot "CHANGELOG.md") -Raw
+$changelogMatch = [regex]::Match($changelogText, "(?m)^## v([0-9]+\.[0-9]+\.[0-9]+)")
+if (-not $changelogMatch.Success -or $changelogMatch.Groups[1].Value -ne $cargoVersion) {
+    throw "Version drift: CHANGELOG.md first heading does not match Cargo.toml version=$cargoVersion"
+}
+$versionDocs = @($readmePath) + @(Get-ChildItem $repoRoot -Filter "RELEASE_PLAN_*.md" | ForEach-Object FullName) + @(Get-ChildItem $repoRoot -Filter "NEXO_*.md" | ForEach-Object FullName) + @(Get-ChildItem (Join-Path $repoRoot "docs"), (Join-Path $repoRoot "examples") -Recurse -Filter *.md | ForEach-Object FullName) + @((Join-Path $repoRoot "nexo_ui\README.md"))
+foreach ($doc in $versionDocs) {
+    if (-not (Test-Path $doc)) { continue }
+    foreach ($m in [regex]::Matches((Get-Content $doc -Raw), "\bv[0-9]+\.[0-9]+\.[0-9]+\b")) {
+        if ($m.Value -ne "v$cargoVersion") { throw "Version drift: $doc claims $($m.Value) but Cargo.toml version=$cargoVersion" }
+    }
+}
+foreach ($plan in Get-ChildItem $repoRoot -Filter "RELEASE_PLAN_v*.md") {
+    if ($plan.Name -ne "RELEASE_PLAN_v$cargoVersion.md") { throw "Version drift: $($plan.Name) but Cargo.toml version=$cargoVersion" }
+}
+Write-Host "Version consistency check passed (Cargo.toml version=$cargoVersion)."
+
+$rustListText = Invoke-InRepoCapture -Command "cargo test --all-features -- --list"
+$actualRust = [int]([regex]::Matches($rustListText, "(?m): test\r?$").Count)
+$zigOutputText = Invoke-InRepoCapture -Command "cd tools\zig && zig test src/verify.zig"
+$zigMatch = [regex]::Match($zigOutputText, "(?m)^All ([0-9]+) tests passed\.")
+if (-not $zigMatch.Success) { throw "Could not parse Zig test total from zig test output.`n$zigOutputText" }
+$actualZig = [int]$zigMatch.Groups[1].Value
 
 if (-not (Get-Command julia -ErrorAction SilentlyContinue)) {
     throw "julia command not found; cannot validate Julia test total."
 }
 
 $juliaOutputText = Invoke-InRepoCapture -Command "julia --project=./julia julia/test/runtests.jl"
-$juliaTotalMatch = [regex]::Match($juliaOutputText, "(?m)^PLCA score and risk_bps\s+\|\s+[0-9]+\s+([0-9]+)")
-if (-not $juliaTotalMatch.Success) {
+# Sum EVERY top-level Test Summary total, not just the first testset.
+$juliaSummaryMatches = [regex]::Matches($juliaOutputText, "(?m)\|\s*[0-9]+(?:\s+[0-9]+)*\s+([0-9]+)\s+[0-9.]+s\s*\r?$")
+if ($juliaSummaryMatches.Count -eq 0) {
     Write-Host $juliaOutputText
-    throw "Could not parse Julia test total from julia/test/runtests.jl output."
+    throw "Could not parse any Julia Test Summary total from julia/test/runtests.jl output."
 }
-$actualJulia = [int]$juliaTotalMatch.Groups[1].Value
+$actualJulia = [int](($juliaSummaryMatches | ForEach-Object { [int]$_.Groups[1].Value } | Measure-Object -Sum).Sum)
 
 $actualTotal = $actualRust + $actualJulia + $actualZig
 
