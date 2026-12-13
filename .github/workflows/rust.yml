@@ -38,7 +38,7 @@ jobs:
         echo "$ZIG_DIR" >> "$GITHUB_PATH"
         "$ZIG_DIR/zig" version
     - name: Verify README consistency
-      run: scripts/check_readme_consistency.sh
+      run: bash scripts/check_readme_consistency.sh
 
   fmt:
     runs-on: ubuntu-latest
