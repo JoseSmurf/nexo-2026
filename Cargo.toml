@@ -117,3 +117,10 @@ required-features = ["server"]
 [[bin]]
 name = "sign_request"
 required-features = ["server"]
+
+# Independent anchor witness: separate binary, own key, light core only
+# (no server features), meant to run under a different operator/schedule
+# than the API that appends and anchors.
+[[bin]]
+name = "nexo-witness"
+path = "src/bin/nexo_witness.rs"

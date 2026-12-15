@@ -327,6 +327,118 @@ impl AnchorWitness {
     }
 }
 
+/// Build the consistency extension for `anchor` from the records
+/// currently in the audit file, given the witness memory (`None` on
+/// first contact). This is where retention becomes visible: the audit
+/// store trims the chain to a window (5,000 records by default in the
+/// API), and `record_count` counts retained records, not absolute
+/// height. If trimming already removed the genesis (first contact) or
+/// the remembered tip, descent can no longer be proved from the file
+/// and this refuses with a named cut-chain error — never a silent
+/// signature over a history the witness did not see. Rewritten and
+/// forked histories are left to [`AnchorWitness::cosign`], which owns
+/// those refusals; this only assembles the proof or names the cut.
+pub fn extension_for(
+    records: &[AuditRecord],
+    anchor: &ChainAnchor,
+    memory: Option<&WitnessMemory>,
+    retention: u64,
+) -> Result<Vec<AuditRecord>, String> {
+    if records.is_empty() {
+        return Err("witness refuses an empty audit file".to_string());
+    }
+    if records.len() as u64 != anchor.record_count {
+        return Err(format!(
+            "anchor count {} does not match the {} records in the audit file; \
+             the anchor is stale or belongs to another chain",
+            anchor.record_count,
+            records.len()
+        ));
+    }
+    let file_tip = records
+        .last()
+        .and_then(|record| record.record_hash.as_deref())
+        .ok_or_else(|| "audit file tip record has no record_hash".to_string())?;
+    if file_tip != anchor.tip_record_hash {
+        return Err(
+            "anchor tip does not match the audit file tip; the anchor is stale \
+             or belongs to another chain"
+                .to_string(),
+        );
+    }
+
+    match memory {
+        None => {
+            if records[0].prev_record_hash.is_some() {
+                return Err(format!(
+                    "witness refuses a chain cut by retention: genesis is missing \
+                     from the audit file (retention window {retention}), so first \
+                     contact cannot prove the full history"
+                ));
+            }
+            Ok(records.to_vec())
+        }
+        Some(memory) => {
+            if anchor.record_count <= memory.last_record_count {
+                // Rollback, rewritten tip, or re-co-signing the
+                // remembered state: cosign() owns the verdict. The one
+                // case named here is the retention window already full
+                // with a moved tip, where count semantics can no longer
+                // express growth at all.
+                if anchor.record_count >= retention
+                    && anchor.tip_record_hash != memory.last_tip_record_hash
+                {
+                    return Err(format!(
+                        "witness refuses a chain cut by retention: the window \
+                         ({retention} records) is full and the tip moved past the \
+                         last witnessed state; descent is unprovable until the \
+                         format carries absolute height"
+                    ));
+                }
+                return Ok(Vec::new());
+            }
+            match records.iter().position(|record| {
+                record.record_hash.as_deref() == Some(&memory.last_tip_record_hash)
+            }) {
+                Some(index) => Ok(records[index + 1..].to_vec()),
+                None if records[0].prev_record_hash.is_some() => Err(format!(
+                    "witness refuses a chain cut by retention: the last witnessed \
+                     tip is no longer in the audit file (retention window \
+                     {retention}); co-signing cadence fell behind the window"
+                )),
+                None => Err("witness refuses forked history: the last witnessed tip is \
+                     absent from a chain that still starts at genesis"
+                    .to_string()),
+            }
+        }
+    }
+}
+
+/// Cadence rule, written in code: growth since the last co-signature
+/// must stay well inside the retention window, so the records proving
+/// descent still exist when the witness runs. `max_gap` defaults to
+/// half the retention window in the binary; exceeding it refuses
+/// fail-closed instead of blessing a cadence that is about to lose
+/// its proof. An operator who consciously accepts a larger gap raises
+/// it explicitly — the refusal is the reminder, not a wall.
+pub fn check_cadence(
+    memory: Option<&WitnessMemory>,
+    anchor: &ChainAnchor,
+    max_gap: u64,
+) -> Result<(), String> {
+    let previous = memory.map_or(0, |memory| memory.last_record_count);
+    let gap = anchor.record_count.saturating_sub(previous);
+    if gap > max_gap {
+        return Err(format!(
+            "witness cadence broken: growth of {gap} records since the last \
+             co-signature exceeds the max gap of {max_gap}; co-sign well \
+             before the retention window closes, or raise the max gap \
+             explicitly if the descent proof is still in the file"
+        ));
+    }
+    Ok(())
+}
+
 /// Fail-closed verification of a co-signature against the expected
 /// witness key and the anchor it claims to co-sign. The co-signature
 /// is bound to the anchor's tip, height, key, and signature, so it
@@ -605,5 +717,60 @@ mod tests {
             verify_witness_cosignature(&tampered, &witness_key.verifying_key(), &anchor).is_err()
         );
         assert!(verify_witness_cosignature(&cosig, &key(22).verifying_key(), &anchor).is_err());
+    }
+
+    #[test]
+    fn extension_for_builds_proof_and_names_the_retention_cut() {
+        let operator = key(7);
+        let records = chain("honest", 5);
+        let anchor = anchor_for(&operator, &records, 1_000);
+
+        // First contact with genesis present: the whole chain.
+        let extension = extension_for(&records, &anchor, None, 5_000).expect("extension");
+        assert_eq!(extension.len(), 5);
+
+        // First contact after retention trimmed genesis: named cut.
+        let trimmed = &records[2..];
+        let trimmed_anchor = sign_chain_tip(
+            &operator,
+            trimmed.last().unwrap().record_hash.as_deref().unwrap(),
+            trimmed.len() as u64,
+            1_000,
+        );
+        let err = extension_for(trimmed, &trimmed_anchor, None, 3)
+            .expect_err("cut genesis must be refused");
+        assert!(err.contains("cut by retention"), "unexpected error: {err}");
+
+        // Growth with the remembered tip still in the file.
+        let memory = WitnessMemory {
+            schema: WITNESS_MEMORY_SCHEMA.to_string(),
+            anchor_root_public_key_hex: to_hex(operator.verifying_key().as_bytes()),
+            witness_public_key_hex: to_hex(key(21).verifying_key().as_bytes()),
+            last_record_count: 3,
+            last_tip_record_hash: records[2].record_hash.clone().unwrap(),
+            last_witnessed_at_utc_ms: 900,
+        };
+        let extension =
+            extension_for(&records, &anchor, Some(&memory), 5_000).expect("growth extension");
+        assert_eq!(extension.len(), 2);
+
+        // Remembered tip trimmed away: named cut, never silent.
+        let err = extension_for(trimmed, &trimmed_anchor, Some(&memory), 3)
+            .expect_err("trimmed remembered tip must be refused");
+        assert!(err.contains("cut by retention"), "unexpected error: {err}");
+
+        // Stale anchor against this file: refused before any proof.
+        let stale = anchor_for(&operator, &records[..4], 1_000);
+        assert!(extension_for(&records, &stale, None, 5_000).is_err());
+    }
+
+    #[test]
+    fn cadence_refuses_growth_beyond_max_gap() {
+        let operator = key(7);
+        let records = chain("honest", 5);
+        let anchor = anchor_for(&operator, &records, 1_000);
+        assert!(check_cadence(None, &anchor, 5).is_ok());
+        let err = check_cadence(None, &anchor, 2).expect_err("gap must be refused");
+        assert!(err.contains("cadence broken"), "unexpected error: {err}");
     }
 }

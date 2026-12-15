@@ -57,6 +57,13 @@ This pack is intentionally scoped to local, inspectable evidence. It does not cl
     last state it accepted, only with a consistency proof from that
     state; rewritten or forked history is refused.
   - One witness is one independent memory, not consensus or a quorum.
+  - Production wiring is the separate `nexo-witness` binary (own key
+    via `NEXO_WITNESS_SIGNING_KEY_HEX`/`_FILE`, anchor root via
+    `NEXO_WITNESS_ANCHOR_ROOT_PUBLIC_KEY_HEX`), meant to run under a
+    different operator/schedule than the API. Cadence is enforced:
+    growth since the last co-signature must stay within `--max-gap`
+    (default half the 5,000-record retention window), and a chain
+    already cut by retention is refused by name, never signed.
   - Contract: `docs/NEXO_ARTIFACT_FORMAT_V1.md`
     (`nexo_anchor_witness_cosignature_v1`).
 - `RelayNeutralityProof`
@@ -707,10 +714,10 @@ Use `.env.example` provider sections as the canonical reference for required var
   - `GET /security/status` (admin-gated)
 - Rule profiles include 9 jurisdictions/currencies/regulators.
 - Version: 1.6.1
-- Rust tests: 467
+- Rust tests: 470
 - Julia tests: 218
 - Zig tests: 21
-- Total tests: 706
+- Total tests: 709
 - The version above lives in `Cargo.toml` and the test counters are
   measured (`cargo test --all-features -- --list`, every Julia testset in
   `julia/test/runtests.jl`, `zig test src/verify.zig` in `tools/zig`);

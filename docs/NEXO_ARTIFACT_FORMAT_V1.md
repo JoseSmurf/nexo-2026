@@ -414,11 +414,23 @@ contact; a present but malformed, wrong-schema, or foreign memory
 (different witness key or anchor root) fails closed — the witness
 never silently forgets what it already co-signed.
 
-**Today (known gaps):** there is no HTTP endpoint, configuration, or
-production wiring for the witness yet; it is a core library contract
-(`audit::witness`, present in the light core) exercised by tests. The
-Zig verifier does not verify co-signatures. Both are recorded limits,
-not silent behavior.
+**Production wiring:** the separate `nexo-witness` binary (own key,
+anchor root trusted out of band) performs one co-signature run per
+invocation and is meant to run under a different operator/schedule
+than the API that appends and anchors; there is deliberately no HTTP
+endpoint, because a witness inside the operator's own API would be
+independence in costume. Cadence rule: growth since the last
+co-signature must stay within a max gap (default half the retention
+window, 2,500 of 5,000 records), well before retention trims the
+records proving descent; a chain already cut by retention (genesis
+or the remembered tip trimmed away) is refused with a named error,
+never signed. `record_count` counts retained records, not absolute
+height, so a witness that falls behind the window cannot recover
+from the file alone — absolute height is a future format version.
+
+**Today (known gaps):** the Zig verifier does not verify
+co-signatures, and the format carries no absolute height (above).
+Both are recorded limits, not silent behavior.
 
 ## Compatibility rules
 
