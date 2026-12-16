@@ -52,7 +52,7 @@ fn policy_hour(timestamp_utc_ms: u64, offset_minutes: i16) -> u8 {
 }
 
 fn rule_ui_integrity(tx: &TransactionIntent) -> Decision {
-    if !tx.ui_hash_valid {
+    if !tx.ui_hash_valid() {
         Decision::Blocked {
             rule_id: "UI-FRAUD-001",
             reason: "UI integrity verification failed.",
@@ -66,20 +66,20 @@ fn rule_ui_integrity(tx: &TransactionIntent) -> Decision {
 }
 
 fn rule_night_limit(tx: &TransactionIntent, cfg: &EngineConfig) -> Decision {
-    let hour = policy_hour(tx.timestamp_utc_ms, cfg.tz_offset_minutes);
-    let is_night = if cfg.night_start <= cfg.night_end {
-        hour >= cfg.night_start && hour <= cfg.night_end
+    let hour = policy_hour(tx.timestamp_utc_ms(), cfg.tz_offset_minutes());
+    let is_night = if cfg.night_start() <= cfg.night_end() {
+        hour >= cfg.night_start() && hour <= cfg.night_end()
     } else {
-        hour >= cfg.night_start || hour <= cfg.night_end
+        hour >= cfg.night_start() || hour <= cfg.night_end()
     };
 
-    if is_night && tx.amount_cents > cfg.night_limit_cents {
+    if is_night && tx.amount_cents() > cfg.night_limit_cents() {
         Decision::Blocked {
             rule_id: "BCB-NIGHT-001",
             reason: "Night transaction limit exceeded.",
             severity: Severity::Grave,
-            measured: tx.amount_cents,
-            threshold: cfg.night_limit_cents,
+            measured: tx.amount_cents(),
+            threshold: cfg.night_limit_cents(),
         }
     } else {
         Decision::Approved
@@ -87,7 +87,7 @@ fn rule_night_limit(tx: &TransactionIntent, cfg: &EngineConfig) -> Decision {
 }
 
 fn rule_aml(tx: &TransactionIntent, cfg: &EngineConfig) -> Decision {
-    if tx.is_pep && !tx.has_active_kyc {
+    if tx.is_pep() && !tx.has_active_kyc() {
         return Decision::Blocked {
             rule_id: "KYC-PEP-002",
             reason: "PEP without active KYC.",
@@ -97,16 +97,16 @@ fn rule_aml(tx: &TransactionIntent, cfg: &EngineConfig) -> Decision {
         };
     }
 
-    let high_risk = tx.risk_bps >= cfg.aml_risk_bps;
-    let high_amount = tx.amount_cents >= cfg.aml_amount_cents;
+    let high_risk = tx.risk_bps() >= cfg.aml_risk_bps();
+    let high_amount = tx.amount_cents() >= cfg.aml_amount_cents();
 
     if high_risk && high_amount {
         return Decision::Blocked {
             rule_id: "AML-FATF-001",
             reason: "High-risk and high-amount transaction.",
             severity: Severity::Critica,
-            measured: tx.amount_cents,
-            threshold: cfg.aml_amount_cents,
+            measured: tx.amount_cents(),
+            threshold: cfg.aml_amount_cents(),
         };
     }
 
@@ -115,8 +115,8 @@ fn rule_aml(tx: &TransactionIntent, cfg: &EngineConfig) -> Decision {
             rule_id: "AML-FATF-REVIEW-001",
             reason: "Transaction requires AML review.",
             severity: Severity::Alta,
-            measured: tx.amount_cents,
-            threshold: cfg.aml_amount_cents,
+            measured: tx.amount_cents(),
+            threshold: cfg.aml_amount_cents(),
         };
     }
 
@@ -132,28 +132,11 @@ mod tests {
     use crate::{EngineConfig, FinalDecision, TransactionIntent};
 
     fn sample_profile() -> RuleProfile {
-        RuleProfile {
-            name: "br_default_v1",
-            version: "2026.02",
-            country: "BR",
-            tz_offset_minutes: -180,
-            night_start: 20,
-            night_end: 6,
-            night_limit_cents: 100_000,
-            aml_amount_cents: 5_000_000,
-            aml_risk_bps: 9_000,
-        }
+        crate::profile::profile_by_name("br_default_v1").expect("built-in profile")
     }
 
     fn sample_config() -> EngineConfig {
-        EngineConfig {
-            tz_offset_minutes: -180,
-            night_start: 20,
-            night_end: 6,
-            night_limit_cents: 100_000,
-            aml_amount_cents: 5_000_000,
-            aml_risk_bps: 9_000,
-        }
+        EngineConfig::new(-180, 20, 6, 100_000, 5_000_000, 9_000).expect("valid test config")
     }
 
     fn sample_intent() -> TransactionIntent<'static> {
@@ -264,11 +247,8 @@ mod tests {
     #[test]
     fn aml_trace_contract_approved() {
         let profile = sample_profile();
-        let config = EngineConfig {
-            aml_amount_cents: 10_000_000,
-            aml_risk_bps: 9_000,
-            ..sample_config()
-        };
+        let config =
+            EngineConfig::new(-180, 20, 6, 100_000, 10_000_000, 9_000).expect("valid test config");
         let intent = TransactionIntent::new(
             "aml_approved",
             50_000,
@@ -290,12 +270,8 @@ mod tests {
     #[test]
     fn aml_trace_contract_flagged() {
         let profile = sample_profile();
-        let config = EngineConfig {
-            aml_amount_cents: 5_000_000,
-            aml_risk_bps: 9_000,
-            night_limit_cents: 10_000_000,
-            ..sample_config()
-        };
+        let config = EngineConfig::new(-180, 20, 6, 10_000_000, 5_000_000, 9_000)
+            .expect("valid test config");
         let intent = TransactionIntent::new(
             "aml_flagged",
             4_000_000,
@@ -317,12 +293,8 @@ mod tests {
     #[test]
     fn aml_trace_contract_blocked() {
         let profile = sample_profile();
-        let config = EngineConfig {
-            aml_amount_cents: 1_000_000,
-            aml_risk_bps: 9_000,
-            night_limit_cents: 10_000_000,
-            ..sample_config()
-        };
+        let config = EngineConfig::new(-180, 20, 6, 10_000_000, 1_000_000, 9_000)
+            .expect("valid test config");
         let intent = TransactionIntent::new(
             "aml_blocked",
             2_000_000,

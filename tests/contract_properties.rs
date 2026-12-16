@@ -161,7 +161,7 @@ fn chain_anchor_signature_hex_never_panics_and_fails_closed() {
             let _ = verify_chain_anchor(
                 &parsed,
                 &expected,
-                &parsed.tip_record_hash.clone(),
+                &parsed.tip_record_hash,
                 parsed.record_count,
             );
         }
@@ -244,21 +244,21 @@ fn transport_envelope_revalidation_never_panics() {
             // Parse success is not validity: the producer constructor
             // is the gate, and it must answer, never panic.
             if let Ok(rebuilt) = TransportEnvelope::new(
-                envelope.request_id.clone(),
-                envelope.timestamp_utc_ms,
-                envelope.nonce,
-                envelope.key_id.clone(),
-                envelope.payload_hash.clone(),
-                envelope.signature.clone(),
+                envelope.request_id(),
+                envelope.timestamp_utc_ms(),
+                envelope.nonce(),
+                envelope.key_id(),
+                envelope.payload_hash(),
+                envelope.signature(),
             ) {
-                assert_eq!(rebuilt.schema, "nexo_transport_envelope_v1");
+                assert_eq!(rebuilt.schema(), "nexo_transport_envelope_v1");
                 assert_eq!(
                     rebuilt.signing_message_bytes(),
                     rebuilt.signing_message_bytes()
                 );
                 assert!(
                     rebuilt.verify_payload_bytes(b"")
-                        == (rebuilt.payload_hash
+                        == (rebuilt.payload_hash()
                             == syntax_engine::transport::envelope::payload_hash_hex(b""))
                 );
             }

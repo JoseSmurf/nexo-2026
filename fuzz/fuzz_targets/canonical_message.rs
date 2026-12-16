@@ -15,18 +15,18 @@ use syntax_engine::message::{
 fuzz_target!(|data: &[u8]| {
     if let Ok(message) = serde_json::from_slice::<CanonicalMessage>(data) {
         if let Ok(rebuilt) = CanonicalMessage::new_with_nonce(
-            message.sender_id.clone(),
-            message.timestamp_utc_ms,
-            message.nonce,
-            &message.content,
+            message.sender_id(),
+            message.timestamp_utc_ms(),
+            message.nonce(),
+            message.content(),
         ) {
             assert_eq!(event_hash(&rebuilt), event_hash(&message));
             let origin = syntax_engine::message::event_hash_bytes(&rebuilt);
-            let content_hash = syntax_engine::message::content_hash_bytes(&rebuilt.content);
+            let content_hash = syntax_engine::message::content_hash_bytes(rebuilt.content());
             let _ = signed_envelope_hash_bytes(
-                &rebuilt.sender_id,
-                rebuilt.timestamp_utc_ms,
-                rebuilt.nonce,
+                rebuilt.sender_id(),
+                rebuilt.timestamp_utc_ms(),
+                rebuilt.nonce(),
                 &content_hash,
                 &origin,
                 data.first().copied().unwrap_or(0),

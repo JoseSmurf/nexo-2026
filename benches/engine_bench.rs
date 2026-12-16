@@ -24,14 +24,7 @@ fn build_tx(
 }
 
 fn bench_evaluate(c: &mut Criterion) {
-    let cfg = EngineConfig {
-        tz_offset_minutes: -180,
-        night_start: 20,
-        night_end: 6,
-        night_limit_cents: 100_000,
-        aml_amount_cents: 5_000_000,
-        aml_risk_bps: 9_000,
-    };
+    let cfg = EngineConfig::new(-180, 20, 6, 100_000, 5_000_000, 9_000).expect("valid test config");
     let mut group = c.benchmark_group("evaluate");
 
     let approved = build_tx(50_000, false, true, 1_000, true);

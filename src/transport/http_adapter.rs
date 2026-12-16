@@ -93,7 +93,8 @@ mod tests {
             })
             .expect("transport envelope should be built");
             assert_eq!(
-                envelope.payload_hash, fixture.expected_payload_hash,
+                envelope.payload_hash(),
+                fixture.expected_payload_hash,
                 "payload hash must match fixture contract"
             );
             assert_eq!(
@@ -104,8 +105,8 @@ mod tests {
             envelopes.push(envelope);
         }
 
-        assert_eq!(envelopes[0].payload_hash, envelopes[1].payload_hash);
-        assert_eq!(envelopes[1].payload_hash, envelopes[2].payload_hash);
+        assert_eq!(envelopes[0].payload_hash(), envelopes[1].payload_hash());
+        assert_eq!(envelopes[1].payload_hash(), envelopes[2].payload_hash());
         assert_eq!(
             envelopes[0].signing_message_bytes(),
             envelopes[1].signing_message_bytes()

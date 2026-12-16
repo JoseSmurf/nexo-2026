@@ -97,7 +97,7 @@ pub fn maybe_generate_ai_insight_for_global(
         return Ok(None);
     }
 
-    let msg_analysis = analyze_bytes(&msg.content);
+    let msg_analysis = analyze_bytes(msg.content());
     if msg_analysis.topics.is_empty() {
         return Ok(None);
     }

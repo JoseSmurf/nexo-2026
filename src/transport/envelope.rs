@@ -11,15 +11,54 @@ const MAX_KEY_ID_LEN: usize = 64;
 const MAX_SIGNATURE_LEN: usize = 1024;
 const MAX_REQUEST_ID_LEN: usize = 128;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A transport envelope with private fields: construction and
+/// deserialization both run the same validation (exact schema, UUID v4
+/// request id, persistable timestamp, bounded key id, lowercase hex
+/// payload hash, bounded ASCII signature), so a parsed envelope is a
+/// validated envelope and the schema in the signing message cannot be
+/// swapped after the fact.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TransportEnvelope {
-    pub schema: String,
-    pub request_id: String,
-    pub timestamp_utc_ms: u64,
-    pub nonce: u64,
-    pub key_id: String,
-    pub payload_hash: String,
-    pub signature: String,
+    schema: String,
+    request_id: String,
+    timestamp_utc_ms: u64,
+    nonce: u64,
+    key_id: String,
+    payload_hash: String,
+    signature: String,
+}
+
+impl<'de> Deserialize<'de> for TransportEnvelope {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        struct Wire {
+            schema: String,
+            request_id: String,
+            timestamp_utc_ms: u64,
+            nonce: u64,
+            key_id: String,
+            payload_hash: String,
+            signature: String,
+        }
+        let wire = Wire::deserialize(deserializer)?;
+        if wire.schema != TRANSPORT_ENVELOPE_SCHEMA_V1 {
+            return Err(serde::de::Error::custom(
+                "REJECTED: invalid envelope schema",
+            ));
+        }
+        Self::new(
+            wire.request_id,
+            wire.timestamp_utc_ms,
+            wire.nonce,
+            wire.key_id,
+            wire.payload_hash,
+            wire.signature,
+        )
+        .map_err(serde::de::Error::custom)
+    }
 }
 
 impl TransportEnvelope {
@@ -97,6 +136,28 @@ impl TransportEnvelope {
 
     pub fn verify_payload_json(&self, payload: &Value) -> Result<bool> {
         Ok(self.payload_hash == payload_hash_hex_from_json(payload)?)
+    }
+
+    pub fn schema(&self) -> &str {
+        &self.schema
+    }
+    pub fn request_id(&self) -> &str {
+        &self.request_id
+    }
+    pub fn timestamp_utc_ms(&self) -> u64 {
+        self.timestamp_utc_ms
+    }
+    pub fn nonce(&self) -> u64 {
+        self.nonce
+    }
+    pub fn key_id(&self) -> &str {
+        &self.key_id
+    }
+    pub fn payload_hash(&self) -> &str {
+        &self.payload_hash
+    }
+    pub fn signature(&self) -> &str {
+        &self.signature
     }
 
     pub fn signing_message_bytes(&self) -> Vec<u8> {
@@ -373,5 +434,44 @@ mod tests {
         let a = env.signing_message_bytes();
         let b = env.signing_message_bytes();
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn deserialize_rejects_invalid_envelope_and_roundtrips_valid() {
+        // Parse is not a bypass: wrong schema, non-v4 request id and a
+        // malformed payload hash are refused at deserialization, so the
+        // schema inside the signing message cannot be swapped by JSON.
+        let valid = TransportEnvelope::new(
+            request_id_v4(),
+            1_772_000_000_000,
+            7,
+            "active",
+            "0ea6af9f5f76dbeb0f0aaf77f02102a3134628f5486103f0c73fd6e6cf03b9f1",
+            "dummy-signature-v1",
+        )
+        .expect("valid envelope");
+        let parsed: TransportEnvelope =
+            serde_json::from_str(&serde_json::to_string(&valid).expect("serialize"))
+                .expect("valid envelope roundtrips");
+        assert_eq!(parsed, valid);
+        assert_eq!(parsed.schema(), TRANSPORT_ENVELOPE_SCHEMA_V1);
+
+        for (field, value) in [
+            ("schema", serde_json::json!("nexo_transport_envelope_v2")),
+            (
+                "request_id",
+                serde_json::json!("4a6cbef7-2f34-1d7b-8cf5-b92724a63e9b"),
+            ),
+            ("payload_hash", serde_json::json!("ABC")),
+            ("key_id", serde_json::json!("bad key!")),
+            ("signature", serde_json::json!("")),
+        ] {
+            let mut wire = serde_json::to_value(&valid).expect("to value");
+            wire[field] = value;
+            assert!(
+                serde_json::from_value::<TransportEnvelope>(wire).is_err(),
+                "must reject invalid {field}"
+            );
+        }
     }
 }

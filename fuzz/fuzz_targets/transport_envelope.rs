@@ -18,21 +18,21 @@ fuzz_target!(|data: &[u8]| {
         // Revalidation through the producer constructor: parse success
         // alone must never imply a valid envelope.
         if let Ok(rebuilt) = TransportEnvelope::new(
-            envelope.request_id.clone(),
-            envelope.timestamp_utc_ms,
-            envelope.nonce,
-            envelope.key_id.clone(),
-            envelope.payload_hash.clone(),
-            envelope.signature.clone(),
+            envelope.request_id(),
+            envelope.timestamp_utc_ms(),
+            envelope.nonce(),
+            envelope.key_id(),
+            envelope.payload_hash(),
+            envelope.signature(),
         ) {
             assert_eq!(rebuilt.signing_message_bytes(), {
                 let again = TransportEnvelope::new(
-                    envelope.request_id.clone(),
-                    envelope.timestamp_utc_ms,
-                    envelope.nonce,
-                    envelope.key_id.clone(),
-                    envelope.payload_hash.clone(),
-                    envelope.signature.clone(),
+                    envelope.request_id(),
+                    envelope.timestamp_utc_ms(),
+                    envelope.nonce(),
+                    envelope.key_id(),
+                    envelope.payload_hash(),
+                    envelope.signature(),
                 )
                 .expect("same inputs must rebuild");
                 again.signing_message_bytes()

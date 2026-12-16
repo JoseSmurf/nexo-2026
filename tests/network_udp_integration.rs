@@ -44,22 +44,22 @@ async fn udp_unicast_ack_retry_loopback_two_nodes() {
     let signing = SigningKey::from_bytes(&[5u8; 32]);
     let pubkey = signing.verifying_key().to_bytes();
     let seckey = signing.to_keypair_bytes();
-    let content_hash = content_hash_bytes(&msg.content);
+    let content_hash = content_hash_bytes(msg.content());
     let hash = event_hash_bytes_from_parts(
-        &msg.sender_id,
-        msg.timestamp_utc_ms,
-        msg.nonce,
+        msg.sender_id(),
+        msg.timestamp_utc_ms(),
+        msg.nonce(),
         &content_hash,
     );
     let sig = sign_event_hash(&hash, &seckey).expect("sig");
     let ev = SignedEvent {
-        sender_id: msg.sender_id,
-        timestamp_utc_ms: msg.timestamp_utc_ms,
-        nonce: msg.nonce,
+        sender_id: msg.sender_id().to_string(),
+        timestamp_utc_ms: msg.timestamp_utc_ms(),
+        nonce: msg.nonce(),
         content_hash,
         origin_event_hash: hash,
         hops_remaining: 4,
-        payload: msg.content,
+        payload: msg.content().to_vec(),
         crypto_nonce: None,
         sender_pubkey: pubkey,
         signature: sig,
@@ -84,22 +84,22 @@ async fn udp_unicast_fails_closed_when_no_ack() {
     let signing = SigningKey::from_bytes(&[7u8; 32]);
     let pubkey = signing.verifying_key().to_bytes();
     let seckey = signing.to_keypair_bytes();
-    let content_hash = content_hash_bytes(&msg.content);
+    let content_hash = content_hash_bytes(msg.content());
     let hash = event_hash_bytes_from_parts(
-        &msg.sender_id,
-        msg.timestamp_utc_ms,
-        msg.nonce,
+        msg.sender_id(),
+        msg.timestamp_utc_ms(),
+        msg.nonce(),
         &content_hash,
     );
     let sig = sign_event_hash(&hash, &seckey).expect("sig");
     let ev = SignedEvent {
-        sender_id: msg.sender_id,
-        timestamp_utc_ms: msg.timestamp_utc_ms,
-        nonce: msg.nonce,
+        sender_id: msg.sender_id().to_string(),
+        timestamp_utc_ms: msg.timestamp_utc_ms(),
+        nonce: msg.nonce(),
         content_hash,
         origin_event_hash: hash,
         hops_remaining: 4,
-        payload: msg.content,
+        payload: msg.content().to_vec(),
         crypto_nonce: None,
         sender_pubkey: pubkey,
         signature: sig,

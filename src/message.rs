@@ -15,12 +15,39 @@ pub fn validate_persistable_timestamp_ms(timestamp_utc_ms: u64) -> Result<(), &'
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A canonical message with private fields: construction and
+/// deserialization both run the same validation (non-empty sender,
+/// persistable timestamp, 1..=32 content bytes), so an oversized or
+/// anonymous message cannot exist as this type.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CanonicalMessage {
-    pub sender_id: String,
-    pub timestamp_utc_ms: u64,
-    pub nonce: u64,
-    pub content: Vec<u8>,
+    sender_id: String,
+    timestamp_utc_ms: u64,
+    nonce: u64,
+    content: Vec<u8>,
+}
+
+impl<'de> Deserialize<'de> for CanonicalMessage {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        struct Wire {
+            sender_id: String,
+            timestamp_utc_ms: u64,
+            nonce: u64,
+            content: Vec<u8>,
+        }
+        let wire = Wire::deserialize(deserializer)?;
+        Self::new_with_nonce(
+            wire.sender_id,
+            wire.timestamp_utc_ms,
+            wire.nonce,
+            wire.content,
+        )
+        .map_err(serde::de::Error::custom)
+    }
 }
 
 impl CanonicalMessage {
@@ -58,6 +85,19 @@ impl CanonicalMessage {
             nonce,
             content: content.to_vec(),
         })
+    }
+
+    pub fn sender_id(&self) -> &str {
+        &self.sender_id
+    }
+    pub fn timestamp_utc_ms(&self) -> u64 {
+        self.timestamp_utc_ms
+    }
+    pub fn nonce(&self) -> u64 {
+        self.nonce
+    }
+    pub fn content(&self) -> &[u8] {
+        &self.content
     }
 }
 
@@ -267,5 +307,32 @@ mod tests {
             validate_persistable_timestamp_ms(u64::MAX),
             Err("REJECTED: timestamp_out_of_persistable_range")
         );
+    }
+
+    #[test]
+    fn deserialize_rejects_invalid_message_and_roundtrips_valid() {
+        // Parse is not a bypass: empty sender, oversized content and a
+        // non-persistable timestamp are refused at deserialization.
+        for json in [
+            r#"{"sender_id":"","timestamp_utc_ms":1,"nonce":1,"content":[104,105]}"#,
+            r#"{"sender_id":"alice","timestamp_utc_ms":9223372036854775808,"nonce":1,"content":[104,105]}"#,
+        ] {
+            assert!(serde_json::from_str::<CanonicalMessage>(json).is_err());
+        }
+        let oversized = serde_json::json!({
+            "sender_id": "alice",
+            "timestamp_utc_ms": 1,
+            "nonce": 1,
+            "content": vec![b'a'; 33],
+        });
+        assert!(serde_json::from_value::<CanonicalMessage>(oversized).is_err());
+
+        let msg = CanonicalMessage::new_with_nonce("alice", 10, 7, b"hello").expect("valid");
+        let parsed: CanonicalMessage =
+            serde_json::from_str(&serde_json::to_string(&msg).expect("serialize"))
+                .expect("valid message roundtrips");
+        assert_eq!(parsed, msg);
+        assert_eq!(parsed.sender_id(), "alice");
+        assert_eq!(parsed.content(), b"hello");
     }
 }

@@ -416,6 +416,19 @@ syntax-engine = { git = "https://github.com/JoseSmurf/nexo-2026", default-featur
 cargo test --lib --no-default-features
 ```
 
+Core input types carry their validation in the type: `TransactionIntent`,
+`EngineConfig`, `RuleProfile`, `CanonicalMessage` and `TransportEnvelope`
+have private fields and read-only getters, so neither embedders nor
+sibling modules in this crate can construct or mutate a value that
+skipped validation. Deserialization runs the same intrinsic checks as
+the constructors (empty user/sender, zero amount, risk at or above 100%,
+oversized content, wrong envelope schema, malformed payload hash are
+refused at parse time); anti-replay freshness still needs a trusted
+server clock and stays in `TransactionIntent::new`. Audit artifacts
+(anchor, rotation, witness co-signature, audit record) remain open
+parse-then-verify formats by design: anyone may parse them, and the
+verifiers refuse what does not prove itself.
+
 That build carries only anyhow, serde, serde_json, blake3, sha3,
 ed25519-dalek and uuid as direct dependencies. The `server` feature (on by
 default) adds the API edge: axum, tokio, tower, dashmap, reqwest, base64,
@@ -729,10 +742,10 @@ Use `.env.example` provider sections as the canonical reference for required var
   - `GET /security/status` (admin-gated)
 - Rule profiles include 9 jurisdictions/currencies/regulators.
 - Version: 1.6.1
-- Rust tests: 473
+- Rust tests: 478
 - Julia tests: 218
 - Zig tests: 35
-- Total tests: 726
+- Total tests: 731
 - The version above lives in `Cargo.toml` and the test counters are
   measured (`cargo test --all-features -- --list`, every Julia testset in
   `julia/test/runtests.jl`, `zig test src/verify.zig` in `tools/zig`);

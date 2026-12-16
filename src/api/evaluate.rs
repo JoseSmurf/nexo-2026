@@ -269,8 +269,8 @@ pub(super) async fn evaluate_handler(
     let record = AuditRecord {
         request_id: header_request_id.clone(),
         calc_version: req.calc_version.clone(),
-        profile_name: state.profile.name.to_string(),
-        profile_version: state.profile.version.to_string(),
+        profile_name: state.profile.name().to_string(),
+        profile_version: state.profile.version().to_string(),
         timestamp_utc_ms: header_timestamp,
         user_id: req.user_id.clone(),
         amount_cents: req.amount_cents,
@@ -312,7 +312,7 @@ pub(super) async fn evaluate_handler(
     info!(
         request_id = %header_request_id,
         decision = ?final_decision,
-        profile = state.profile.name,
+        profile = state.profile.name(),
         key_id = %key_used_id,
         latency_ns = elapsed,
         "evaluate request completed"
@@ -321,8 +321,8 @@ pub(super) async fn evaluate_handler(
     let response = EvaluateResponse {
         request_id: header_request_id.clone(),
         calc_version: req.calc_version,
-        profile_name: state.profile.name.to_string(),
-        profile_version: state.profile.version.to_string(),
+        profile_name: state.profile.name().to_string(),
+        profile_version: state.profile.version().to_string(),
         auth_key_id: key_used_id,
         final_decision,
         trace,

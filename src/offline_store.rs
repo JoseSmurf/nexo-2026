@@ -67,24 +67,25 @@ impl OfflineStore {
         seen_ttl_ms: u64,
     ) -> Result<StoreInsertStatus, rusqlite::Error> {
         validate_channel(channel)?;
-        let msg_timestamp = to_persistable_timestamp_i64(msg.timestamp_utc_ms, "timestamp_utc_ms")?;
-        let msg_nonce = to_persistable_i64(msg.nonce, "nonce")?;
+        let msg_timestamp =
+            to_persistable_timestamp_i64(msg.timestamp_utc_ms(), "timestamp_utc_ms")?;
+        let msg_nonce = to_persistable_i64(msg.nonce(), "nonce")?;
         let seen_expires_at =
             to_persistable_timestamp_i64(now_ms.saturating_add(seen_ttl_ms), "expires_at_utc_ms")?;
         self.purge_seen_expired(now_ms)?;
         let ehash = event_hash(msg);
-        let chash = content_hash(&msg.content);
+        let chash = content_hash(msg.content());
         let inserted = self.conn.execute(
             "INSERT OR IGNORE INTO messages(event_hash, content_hash, sender_id, channel, timestamp_utc_ms, nonce, content_blob)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 ehash,
                 chash,
-                msg.sender_id,
+                msg.sender_id(),
                 channel,
                 msg_timestamp,
                 msg_nonce,
-                msg.content
+                msg.content()
             ],
         )?;
         if inserted == 0 {

@@ -10,8 +10,8 @@ pub(super) fn resolve_audit_hash(
 ) -> (String, AuditHashAlgo, Option<String>) {
     let selected = select_audit_hash_algo(
         state.security_level,
-        tx.risk_bps,
-        tx.amount_cents,
+        tx.risk_bps(),
+        tx.amount_cents(),
         state.high_threshold_cents,
         state.shake_bits,
     );

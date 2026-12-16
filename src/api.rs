@@ -1704,10 +1704,10 @@ fn store_chat_message(
 
     Ok(StateChatMessage {
         hash: crate::message::event_hash(&msg),
-        origin: msg.sender_id,
+        origin: msg.sender_id().to_string(),
         channel: channel.to_string(),
-        text: String::from_utf8_lossy(&msg.content).into_owned(),
-        timestamp: msg.timestamp_utc_ms,
+        text: String::from_utf8_lossy(msg.content()).into_owned(),
+        timestamp: msg.timestamp_utc_ms(),
     })
 }
 

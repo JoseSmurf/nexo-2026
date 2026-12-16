@@ -383,7 +383,11 @@ pub async fn run_listen(args: ListenArgs) -> Result<(), String> {
             StoreInsertStatus::Inserted => {
                 println!(
                     "recv inserted sender={} ts={} nonce={} content_bytes={:?} event_hash={}",
-                    msg.sender_id, msg.timestamp_utc_ms, msg.nonce, msg.content, ehash
+                    msg.sender_id(),
+                    msg.timestamp_utc_ms(),
+                    msg.nonce(),
+                    msg.content(),
+                    ehash
                 );
                 if let Some(insight) = maybe_generate_ai_insight_for_global(
                     &store,
@@ -452,7 +456,9 @@ pub async fn run_send(args: SendArgs) -> Result<(), String> {
     .map_err(|e| format!("send_with_ack failed: {e}"))?;
     println!(
         "sent ok peer={} event_hash={} bytes={:?}",
-        args.peer, ehash, msg.content
+        args.peer,
+        ehash,
+        msg.content()
     );
 
     let status = store
@@ -612,8 +618,8 @@ pub async fn run_chat(args: ChatArgs) -> Result<(), String> {
             let should_forward = inserted == StoreInsertStatus::Inserted;
             match inserted {
                 StoreInsertStatus::Inserted => {
-                    println!("[{}] {}", msg.sender_id, render_content(&msg.content));
-                    let analysis = analyze_bytes(&msg.content);
+                    println!("[{}] {}", msg.sender_id(), render_content(msg.content()));
+                    let analysis = analyze_bytes(msg.content());
                     println!(
                         "analysis intent={} topics=[{}] summary={}",
                         analysis.intent,
@@ -822,9 +828,9 @@ pub async fn run_chat(args: ChatArgs) -> Result<(), String> {
                     let status = store
                         .insert_message(&msg, now_utc_ms(), args.seen_ttl_ms)
                         .map_err(|e| format!("store insert failed: {e}"))?;
-                    println!("sent ok {:?} nonce={}", status, msg.nonce);
+                    println!("sent ok {:?} nonce={}", status, msg.nonce());
                     if status == StoreInsertStatus::Inserted {
-                        let analysis = analyze_bytes(&msg.content);
+                        let analysis = analyze_bytes(msg.content());
                         println!(
                             "analysis intent={} topics=[{}] summary={}",
                             analysis.intent,
@@ -853,7 +859,7 @@ pub async fn run_chat(args: ChatArgs) -> Result<(), String> {
                 let status = store
                     .insert_message(&msg, now_utc_ms(), args.seen_ttl_ms)
                     .map_err(|e| format!("store insert failed: {e}"))?;
-                println!("queued local {:?} nonce={}", status, msg.nonce);
+                println!("queued local {:?} nonce={}", status, msg.nonce());
                 continue;
             }
 
@@ -886,10 +892,12 @@ pub async fn run_chat(args: ChatArgs) -> Result<(), String> {
                 .map_err(|e| format!("store insert failed: {e}"))?;
             println!(
                 "sent ok {:?} nonce={} discovered_peers_acked={}",
-                status, msg.nonce, delivered
+                status,
+                msg.nonce(),
+                delivered
             );
             if status == StoreInsertStatus::Inserted {
-                let analysis = analyze_bytes(&msg.content);
+                let analysis = analyze_bytes(msg.content());
                 println!(
                     "analysis intent={} topics=[{}] summary={}",
                     analysis.intent,
@@ -910,9 +918,9 @@ pub async fn run_chat(args: ChatArgs) -> Result<(), String> {
             let status = store
                 .insert_message(&msg, now_utc_ms(), args.seen_ttl_ms)
                 .map_err(|e| format!("store insert failed: {e}"))?;
-            println!("queued local {:?} nonce={}", status, msg.nonce);
+            println!("queued local {:?} nonce={}", status, msg.nonce());
             if status == StoreInsertStatus::Inserted {
-                let analysis = analyze_bytes(&msg.content);
+                let analysis = analyze_bytes(msg.content());
                 println!(
                     "analysis intent={} topics=[{}] summary={}",
                     analysis.intent,
@@ -1077,8 +1085,8 @@ async fn run_relay_bridge_loop(
                         };
                         if seen {
                             let _ = store.mark_seen(&ehash, expires_at);
-                            if msg.timestamp_utc_ms >= max_ts {
-                                max_ts = msg.timestamp_utc_ms.saturating_add(1);
+                            if msg.timestamp_utc_ms() >= max_ts {
+                                max_ts = msg.timestamp_utc_ms().saturating_add(1);
                             }
                             applied_any = true;
                             continue;
@@ -1101,15 +1109,15 @@ async fn run_relay_bridge_loop(
                                 inserted_count += 1;
                                 let _ = store.mark_seen(&ehash, expires_at);
                                 let _ = store.mark_forwarded(&origin_hex, now);
-                                if msg.timestamp_utc_ms >= max_ts {
-                                    max_ts = msg.timestamp_utc_ms.saturating_add(1);
+                                if msg.timestamp_utc_ms() >= max_ts {
+                                    max_ts = msg.timestamp_utc_ms().saturating_add(1);
                                 }
                                 applied_any = true;
                             }
                             Ok(StoreInsertStatus::Duplicate) => {
                                 let _ = store.mark_seen(&ehash, expires_at);
-                                if msg.timestamp_utc_ms >= max_ts {
-                                    max_ts = msg.timestamp_utc_ms.saturating_add(1);
+                                if msg.timestamp_utc_ms() >= max_ts {
+                                    max_ts = msg.timestamp_utc_ms().saturating_add(1);
                                 }
                                 applied_any = true;
                             }
@@ -1176,8 +1184,8 @@ async fn run_relay_bridge_loop(
                                 break;
                             }
                         };
-                        if msg.timestamp_utc_ms >= max_ts {
-                            max_ts = msg.timestamp_utc_ms.saturating_add(1);
+                        if msg.timestamp_utc_ms() >= max_ts {
+                            max_ts = msg.timestamp_utc_ms().saturating_add(1);
                         }
                         let wire = match build_signed_event(&store, &msg, shared_key, &[]) {
                             Ok(v) => v,
@@ -1526,10 +1534,10 @@ fn build_signed_event(
         msg,
         shared_key,
         event_hash_bytes_from_parts(
-            &msg.sender_id,
-            msg.timestamp_utc_ms,
-            msg.nonce,
-            &content_hash_bytes(&msg.content),
+            msg.sender_id(),
+            msg.timestamp_utc_ms(),
+            msg.nonce(),
+            &content_hash_bytes(msg.content()),
         ),
         4,
         known_peers,
@@ -1544,14 +1552,14 @@ fn build_signed_event_with_hops(
     hops_remaining: u8,
     known_peers: &[SocketAddr],
 ) -> Result<SignedEvent, String> {
-    let content_hash = content_hash_bytes(&msg.content);
+    let content_hash = content_hash_bytes(msg.content());
     let (payload, crypto_nonce) = match shared_key {
         Some(key) => {
             #[cfg(feature = "crypto")]
             {
                 let nonce = random_aead_nonce().map_err(|e| e.to_string())?;
                 let ciphertext =
-                    encrypt_content(&msg.content, &key, &nonce).map_err(|e| e.to_string())?;
+                    encrypt_content(msg.content(), &key, &nonce).map_err(|e| e.to_string())?;
                 (ciphertext, Some(nonce))
             }
             #[cfg(not(feature = "crypto"))]
@@ -1560,16 +1568,16 @@ fn build_signed_event_with_hops(
                 return Err("crypto feature not enabled in this build".to_string());
             }
         }
-        None => (msg.content.clone(), None),
+        None => (msg.content().to_vec(), None),
     };
 
     let (sender_pubkey, sender_seckey) = store
         .get_or_create_identity()
         .map_err(|e| format!("identity failed: {e}"))?;
     let hash = signed_envelope_hash_bytes(
-        &msg.sender_id,
-        msg.timestamp_utc_ms,
-        msg.nonce,
+        msg.sender_id(),
+        msg.timestamp_utc_ms(),
+        msg.nonce(),
         &content_hash,
         &origin_event_hash,
         hops_remaining,
@@ -1577,9 +1585,9 @@ fn build_signed_event_with_hops(
     let signature = sign_event_hash(&hash, &sender_seckey).map_err(|e| e.to_string())?;
 
     Ok(SignedEvent {
-        sender_id: msg.sender_id.clone(),
-        timestamp_utc_ms: msg.timestamp_utc_ms,
-        nonce: msg.nonce,
+        sender_id: msg.sender_id().to_string(),
+        timestamp_utc_ms: msg.timestamp_utc_ms(),
+        nonce: msg.nonce(),
         content_hash,
         origin_event_hash,
         hops_remaining,

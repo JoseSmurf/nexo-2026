@@ -82,8 +82,8 @@ fn main() -> Result<()> {
     let env_ios = envelope_for(&ios_value)?;
     let env_cli = envelope_for(&cli_value)?;
 
-    if env_android.payload_hash != env_ios.payload_hash
-        || env_android.payload_hash != env_cli.payload_hash
+    if env_android.payload_hash() != env_ios.payload_hash()
+        || env_android.payload_hash() != env_cli.payload_hash()
     {
         return Err(anyhow!(
             "cross-platform payload hash drift detected while generating fixture"
@@ -105,7 +105,7 @@ fn main() -> Result<()> {
         nonce: NONCE,
         key_id: KEY_ID,
         signature: SIGNATURE,
-        expected_payload_hash: env_android.payload_hash,
+        expected_payload_hash: env_android.payload_hash().to_string(),
         expected_signing_message_hex: signing_hex,
         payloads: PayloadVariants { android, ios, cli },
     };

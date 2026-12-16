@@ -68,29 +68,77 @@ impl fmt::Display for ProfileConfigError {
 
 impl std::error::Error for ProfileConfigError {}
 
+/// A built-in rule profile. Fields are private and the only public way
+/// in is [`profile_by_name`] / [`profile_from_env`], so a hand-made
+/// profile with an out-of-range timezone or night hour cannot reach
+/// the engine; [`RuleProfile::engine_config`] goes through the
+/// validated [`EngineConfig::new`] as a second fence.
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct RuleProfile {
-    pub name: &'static str,
-    pub version: &'static str,
-    pub country: &'static str,
-    pub tz_offset_minutes: i16,
-    pub night_start: u8,
-    pub night_end: u8,
-    pub night_limit_cents: u64,
-    pub aml_amount_cents: u64,
-    pub aml_risk_bps: u16,
+    name: &'static str,
+    version: &'static str,
+    country: &'static str,
+    tz_offset_minutes: i16,
+    night_start: u8,
+    night_end: u8,
+    night_limit_cents: u64,
+    aml_amount_cents: u64,
+    aml_risk_bps: u16,
 }
 
 impl RuleProfile {
     pub fn engine_config(self) -> EngineConfig {
-        EngineConfig {
-            tz_offset_minutes: self.tz_offset_minutes,
-            night_start: self.night_start,
-            night_end: self.night_end,
-            night_limit_cents: self.night_limit_cents,
-            aml_amount_cents: self.aml_amount_cents,
-            aml_risk_bps: self.aml_risk_bps,
+        EngineConfig::new(
+            self.tz_offset_minutes,
+            self.night_start,
+            self.night_end,
+            self.night_limit_cents,
+            self.aml_amount_cents,
+            self.aml_risk_bps,
+        )
+        .expect("built-in profiles are validated by construction")
+    }
+
+    pub(crate) fn from_engine_config(cfg: EngineConfig) -> Self {
+        Self {
+            name: "",
+            version: "",
+            country: "",
+            tz_offset_minutes: cfg.tz_offset_minutes(),
+            night_start: cfg.night_start(),
+            night_end: cfg.night_end(),
+            night_limit_cents: cfg.night_limit_cents(),
+            aml_amount_cents: cfg.aml_amount_cents(),
+            aml_risk_bps: cfg.aml_risk_bps(),
         }
+    }
+
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+    pub fn version(&self) -> &'static str {
+        self.version
+    }
+    pub fn country(&self) -> &'static str {
+        self.country
+    }
+    pub fn tz_offset_minutes(&self) -> i16 {
+        self.tz_offset_minutes
+    }
+    pub fn night_start(&self) -> u8 {
+        self.night_start
+    }
+    pub fn night_end(&self) -> u8 {
+        self.night_end
+    }
+    pub fn night_limit_cents(&self) -> u64 {
+        self.night_limit_cents
+    }
+    pub fn aml_amount_cents(&self) -> u64 {
+        self.aml_amount_cents
+    }
+    pub fn aml_risk_bps(&self) -> u16 {
+        self.aml_risk_bps
     }
 }
 
@@ -255,12 +303,12 @@ mod tests {
     fn rule_profile_engine_config_maps_decision_fields_only() {
         let profile = profile_by_name("us_default_v1").expect("known profile");
         let cfg = profile.engine_config();
-        assert_eq!(cfg.tz_offset_minutes, profile.tz_offset_minutes);
-        assert_eq!(cfg.night_start, profile.night_start);
-        assert_eq!(cfg.night_end, profile.night_end);
-        assert_eq!(cfg.night_limit_cents, profile.night_limit_cents);
-        assert_eq!(cfg.aml_amount_cents, profile.aml_amount_cents);
-        assert_eq!(cfg.aml_risk_bps, profile.aml_risk_bps);
+        assert_eq!(cfg.tz_offset_minutes(), profile.tz_offset_minutes);
+        assert_eq!(cfg.night_start(), profile.night_start);
+        assert_eq!(cfg.night_end(), profile.night_end);
+        assert_eq!(cfg.night_limit_cents(), profile.night_limit_cents);
+        assert_eq!(cfg.aml_amount_cents(), profile.aml_amount_cents);
+        assert_eq!(cfg.aml_risk_bps(), profile.aml_risk_bps);
     }
 
     #[test]

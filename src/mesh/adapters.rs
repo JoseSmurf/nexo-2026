@@ -63,9 +63,9 @@ pub(crate) fn accepted_event_ref_from_canonical_message(
 ) -> AcceptedEventRef {
     AcceptedEventRef {
         event_hash: event_hash(message),
-        sender_id: message.sender_id.clone(),
-        timestamp_utc_ms: message.timestamp_utc_ms,
-        nonce: message.nonce,
+        sender_id: message.sender_id().to_string(),
+        timestamp_utc_ms: message.timestamp_utc_ms(),
+        nonce: message.nonce(),
         kind,
     }
 }

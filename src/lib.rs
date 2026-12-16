@@ -13,6 +13,7 @@ pub mod cli;
 #[cfg(feature = "network")]
 pub mod discovery;
 pub mod engine;
+pub mod intent;
 #[cfg(feature = "mesh")]
 mod mesh;
 pub mod message;
@@ -34,6 +35,7 @@ pub mod telemetry;
 pub mod transport;
 
 pub use crate::audit::{audit_hash, audit_hash_with_algo, AuditHashAlgo};
+pub use crate::intent::{EngineConfig, TransactionIntent};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Severity {
@@ -73,83 +75,6 @@ pub enum Decision {
     },
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-pub struct TransactionIntent<'a> {
-    pub user_id: &'a str,
-    pub amount_cents: u64,
-    pub is_pep: bool,
-    pub has_active_kyc: bool,
-    pub timestamp_utc_ms: u64,
-    pub risk_bps: u16,
-    pub ui_hash_valid: bool,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct EngineConfig {
-    pub tz_offset_minutes: i16,
-    pub night_start: u8,
-    pub night_end: u8,
-    pub night_limit_cents: u64,
-    pub aml_amount_cents: u64,
-    pub aml_risk_bps: u16,
-}
-
-impl Default for EngineConfig {
-    fn default() -> Self {
-        Self {
-            tz_offset_minutes: -180,
-            night_start: 20,
-            night_end: 6,
-            night_limit_cents: 100_000,
-            aml_amount_cents: 5_000_000,
-            aml_risk_bps: 9_000,
-        }
-    }
-}
-
-impl<'a> TransactionIntent<'a> {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        user_id: &'a str,
-        amount_cents: u64,
-        is_pep: bool,
-        has_active_kyc: bool,
-        timestamp_utc_ms: u64,
-        server_time_ms: u64,
-        risk_bps: u16,
-        ui_hash_valid: bool,
-    ) -> Result<Self, &'static str> {
-        if user_id.trim().is_empty() {
-            return Err("REJECTED: empty user_id");
-        }
-        if amount_cents == 0 {
-            return Err("REJECTED: zero amount");
-        }
-        if risk_bps >= 10_000 {
-            return Err("REJECTED: risk >= 100%");
-        }
-
-        let max_drift_ms = 5 * 60 * 1000;
-
-        if timestamp_utc_ms > server_time_ms.saturating_add(max_drift_ms) {
-            return Err("REJECTED: future timestamp");
-        }
-        if timestamp_utc_ms < server_time_ms.saturating_sub(max_drift_ms) {
-            return Err("REJECTED: replay detected");
-        }
-
-        Ok(Self {
-            user_id,
-            amount_cents,
-            is_pep,
-            has_active_kyc,
-            timestamp_utc_ms,
-            risk_bps,
-            ui_hash_valid,
-        })
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FinalDecision {
     Approved,
@@ -165,17 +90,7 @@ pub fn evaluate_with_config(
     tx: &TransactionIntent,
     cfg: EngineConfig,
 ) -> (FinalDecision, Vec<Decision>, String) {
-    let profile_for_engine = crate::profile::RuleProfile {
-        name: "",
-        version: "",
-        country: "",
-        tz_offset_minutes: cfg.tz_offset_minutes,
-        night_start: cfg.night_start,
-        night_end: cfg.night_end,
-        night_limit_cents: cfg.night_limit_cents,
-        aml_amount_cents: cfg.aml_amount_cents,
-        aml_risk_bps: cfg.aml_risk_bps,
-    };
+    let profile_for_engine = crate::profile::RuleProfile::from_engine_config(cfg);
 
     let (final_decision, trace) = crate::engine::evaluate(tx, &profile_for_engine, &cfg);
     let trace_decisions = trace.into_decisions();
@@ -195,102 +110,39 @@ mod tests {
     }
 
     fn cfg_brasil() -> EngineConfig {
-        EngineConfig {
-            tz_offset_minutes: -180,
-            night_start: 20,
-            night_end: 6,
-            night_limit_cents: 100_000,
-            aml_amount_cents: 5_000_000,
-            aml_risk_bps: 9_000,
-        }
+        EngineConfig::new(-180, 20, 6, 100_000, 5_000_000, 9_000).expect("valid test config")
     }
 
     fn cfg_us() -> EngineConfig {
-        EngineConfig {
-            tz_offset_minutes: -300,
-            night_start: 23,
-            night_end: 5,
-            night_limit_cents: 500_000,
-            aml_amount_cents: 10_000_000,
-            aml_risk_bps: 9_000,
-        }
+        EngineConfig::new(-300, 23, 5, 500_000, 10_000_000, 9_000).expect("valid test config")
     }
 
     fn cfg_eu() -> EngineConfig {
-        EngineConfig {
-            tz_offset_minutes: 60,
-            night_start: 22,
-            night_end: 6,
-            night_limit_cents: 300_000,
-            aml_amount_cents: 10_000_000,
-            aml_risk_bps: 9_000,
-        }
+        EngineConfig::new(60, 22, 6, 300_000, 10_000_000, 9_000).expect("valid test config")
     }
 
     fn cfg_cn() -> EngineConfig {
-        EngineConfig {
-            tz_offset_minutes: 480,
-            night_start: 23,
-            night_end: 5,
-            night_limit_cents: 400_000,
-            aml_amount_cents: 10_000_000,
-            aml_risk_bps: 9_000,
-        }
+        EngineConfig::new(480, 23, 5, 400_000, 10_000_000, 9_000).expect("valid test config")
     }
 
     fn cfg_ae() -> EngineConfig {
-        EngineConfig {
-            tz_offset_minutes: 240,
-            night_start: 22,
-            night_end: 6,
-            night_limit_cents: 300_000,
-            aml_amount_cents: 10_000_000,
-            aml_risk_bps: 9_000,
-        }
+        EngineConfig::new(240, 22, 6, 300_000, 10_000_000, 9_000).expect("valid test config")
     }
 
     fn cfg_in() -> EngineConfig {
-        EngineConfig {
-            tz_offset_minutes: 330,
-            night_start: 22,
-            night_end: 6,
-            night_limit_cents: 200_000,
-            aml_amount_cents: 8_000_000,
-            aml_risk_bps: 9_000,
-        }
+        EngineConfig::new(330, 22, 6, 200_000, 8_000_000, 9_000).expect("valid test config")
     }
 
     fn cfg_jp() -> EngineConfig {
-        EngineConfig {
-            tz_offset_minutes: 540,
-            night_start: 23,
-            night_end: 5,
-            night_limit_cents: 450_000,
-            aml_amount_cents: 10_000_000,
-            aml_risk_bps: 9_000,
-        }
+        EngineConfig::new(540, 23, 5, 450_000, 10_000_000, 9_000).expect("valid test config")
     }
 
     fn cfg_gb() -> EngineConfig {
-        EngineConfig {
-            tz_offset_minutes: 0,
-            night_start: 22,
-            night_end: 6,
-            night_limit_cents: 350_000,
-            aml_amount_cents: 10_000_000,
-            aml_risk_bps: 9_000,
-        }
+        EngineConfig::new(0, 22, 6, 350_000, 10_000_000, 9_000).expect("valid test config")
     }
 
     fn cfg_kr() -> EngineConfig {
-        EngineConfig {
-            tz_offset_minutes: 540,
-            night_start: 23,
-            night_end: 5,
-            night_limit_cents: 380_000,
-            aml_amount_cents: 10_000_000,
-            aml_risk_bps: 9_000,
-        }
+        EngineConfig::new(540, 23, 5, 380_000, 10_000_000, 9_000).expect("valid test config")
     }
 
     fn night_ts() -> (u64, u64) {
@@ -322,7 +174,7 @@ mod tests {
         let ts = (0..1_440u64)
             .map(|m| start_of_day + (m * 60_000))
             .find(|ts_candidate| {
-                let (h, m) = local_hour_minute(*ts_candidate, cfg.tz_offset_minutes);
+                let (h, m) = local_hour_minute(*ts_candidate, cfg.tz_offset_minutes());
                 h == target_hour && m == target_minute
             })
             .expect("could not build local timestamp for requested hour/minute");
@@ -521,7 +373,7 @@ mod tests {
     #[test]
     fn us_night_400k_is_approved() {
         let cfg = cfg_us();
-        let (night, st) = ts_for_local_time(cfg, cfg.night_start, 0);
+        let (night, st) = ts_for_local_time(cfg, cfg.night_start(), 0);
         let tx =
             TransactionIntent::new("user_us_400k", 400_000, false, true, night, st, 1_000, true)
                 .unwrap();
@@ -536,7 +388,7 @@ mod tests {
     #[test]
     fn us_night_600k_is_blocked() {
         let cfg = cfg_us();
-        let (night, st) = ts_for_local_time(cfg, cfg.night_start, 0);
+        let (night, st) = ts_for_local_time(cfg, cfg.night_start(), 0);
         let tx =
             TransactionIntent::new("user_us_600k", 600_000, false, true, night, st, 1_000, true)
                 .unwrap();
@@ -551,7 +403,7 @@ mod tests {
     #[test]
     fn us_approves_exactly_at_night_limit() {
         let cfg = cfg_us();
-        let (night, st) = ts_for_local_time(cfg, cfg.night_start, 0);
+        let (night, st) = ts_for_local_time(cfg, cfg.night_start(), 0);
         let tx = TransactionIntent::new(
             "user_us_exact",
             500_000,
@@ -575,7 +427,7 @@ mod tests {
     #[test]
     fn us_blocks_one_cent_above_night_limit() {
         let cfg = cfg_us();
-        let (night, st) = ts_for_local_time(cfg, cfg.night_start, 0);
+        let (night, st) = ts_for_local_time(cfg, cfg.night_start(), 0);
         let tx = TransactionIntent::new(
             "user_us_one_cent",
             500_001,
@@ -600,7 +452,7 @@ mod tests {
     #[test]
     fn eu_night_250k_is_approved() {
         let cfg = cfg_eu();
-        let (night, st) = ts_for_local_time(cfg, cfg.night_start, 0);
+        let (night, st) = ts_for_local_time(cfg, cfg.night_start(), 0);
         let tx =
             TransactionIntent::new("user_eu_250k", 250_000, false, true, night, st, 1_000, true)
                 .unwrap();
@@ -615,7 +467,7 @@ mod tests {
     #[test]
     fn eu_night_400k_is_blocked() {
         let cfg = cfg_eu();
-        let (night, st) = ts_for_local_time(cfg, cfg.night_start, 0);
+        let (night, st) = ts_for_local_time(cfg, cfg.night_start(), 0);
         let tx =
             TransactionIntent::new("user_eu_400k", 400_000, false, true, night, st, 1_000, true)
                 .unwrap();
@@ -630,7 +482,7 @@ mod tests {
     #[test]
     fn eu_approves_exactly_at_night_limit() {
         let cfg = cfg_eu();
-        let (night, st) = ts_for_local_time(cfg, cfg.night_start, 0);
+        let (night, st) = ts_for_local_time(cfg, cfg.night_start(), 0);
         let tx = TransactionIntent::new(
             "user_eu_exact",
             300_000,
@@ -654,7 +506,7 @@ mod tests {
     #[test]
     fn eu_blocks_one_cent_above_night_limit() {
         let cfg = cfg_eu();
-        let (night, st) = ts_for_local_time(cfg, cfg.night_start, 0);
+        let (night, st) = ts_for_local_time(cfg, cfg.night_start(), 0);
         let tx = TransactionIntent::new(
             "user_eu_one_cent",
             300_001,
@@ -679,7 +531,7 @@ mod tests {
     #[test]
     fn br_night_400k_is_blocked() {
         let cfg = cfg_brasil();
-        let (night, st) = ts_for_local_time(cfg, cfg.night_start, 0);
+        let (night, st) = ts_for_local_time(cfg, cfg.night_start(), 0);
         let tx =
             TransactionIntent::new("user_br_400k", 400_000, false, true, night, st, 1_000, true)
                 .unwrap();
@@ -694,7 +546,7 @@ mod tests {
     #[test]
     fn cn_night_350k_is_approved() {
         let cfg = cfg_cn();
-        let (night, st) = ts_for_local_time(cfg, cfg.night_start, 0);
+        let (night, st) = ts_for_local_time(cfg, cfg.night_start(), 0);
         let tx =
             TransactionIntent::new("user_cn_350k", 350_000, false, true, night, st, 1_000, true)
                 .unwrap();
@@ -709,7 +561,7 @@ mod tests {
     #[test]
     fn cn_night_450k_is_blocked() {
         let cfg = cfg_cn();
-        let (night, st) = ts_for_local_time(cfg, cfg.night_start, 0);
+        let (night, st) = ts_for_local_time(cfg, cfg.night_start(), 0);
         let tx =
             TransactionIntent::new("user_cn_450k", 450_000, false, true, night, st, 1_000, true)
                 .unwrap();
@@ -724,7 +576,7 @@ mod tests {
     #[test]
     fn cn_approves_exactly_at_night_limit() {
         let cfg = cfg_cn();
-        let (night, st) = ts_for_local_time(cfg, cfg.night_start, 0);
+        let (night, st) = ts_for_local_time(cfg, cfg.night_start(), 0);
         let tx = TransactionIntent::new(
             "user_cn_exact",
             400_000,
@@ -748,7 +600,7 @@ mod tests {
     #[test]
     fn cn_blocks_one_cent_above_night_limit() {
         let cfg = cfg_cn();
-        let (night, st) = ts_for_local_time(cfg, cfg.night_start, 0);
+        let (night, st) = ts_for_local_time(cfg, cfg.night_start(), 0);
         let tx = TransactionIntent::new(
             "user_cn_one_cent",
             400_001,
@@ -773,7 +625,7 @@ mod tests {
     #[test]
     fn ae_approves_below_night_limit() {
         let cfg = cfg_ae();
-        let (night, st) = ts_for_local_time(cfg, cfg.night_start, 0);
+        let (night, st) = ts_for_local_time(cfg, cfg.night_start(), 0);
         let tx =
             TransactionIntent::new("user_ae_200k", 200_000, false, true, night, st, 1_000, true)
                 .unwrap();
@@ -788,7 +640,7 @@ mod tests {
     #[test]
     fn ae_blocks_above_night_limit() {
         let cfg = cfg_ae();
-        let (night, st) = ts_for_local_time(cfg, cfg.night_start, 0);
+        let (night, st) = ts_for_local_time(cfg, cfg.night_start(), 0);
         let tx =
             TransactionIntent::new("user_ae_400k", 400_000, false, true, night, st, 1_000, true)
                 .unwrap();
@@ -803,7 +655,7 @@ mod tests {
     #[test]
     fn ae_approves_exactly_at_night_limit() {
         let cfg = cfg_ae();
-        let (night, st) = ts_for_local_time(cfg, cfg.night_start, 0);
+        let (night, st) = ts_for_local_time(cfg, cfg.night_start(), 0);
         let tx = TransactionIntent::new(
             "user_ae_exact",
             300_000,
@@ -826,7 +678,7 @@ mod tests {
     #[test]
     fn ae_blocks_one_cent_above_night_limit() {
         let cfg = cfg_ae();
-        let (night, st) = ts_for_local_time(cfg, cfg.night_start, 0);
+        let (night, st) = ts_for_local_time(cfg, cfg.night_start(), 0);
         let tx = TransactionIntent::new(
             "user_ae_one_cent",
             300_001,
@@ -851,7 +703,7 @@ mod tests {
     #[test]
     fn in_approves_below_night_limit() {
         let cfg = cfg_in();
-        let (night, st) = ts_for_local_time(cfg, cfg.night_start, 0);
+        let (night, st) = ts_for_local_time(cfg, cfg.night_start(), 0);
         let tx =
             TransactionIntent::new("user_in_100k", 100_000, false, true, night, st, 1_000, true)
                 .unwrap();
@@ -866,7 +718,7 @@ mod tests {
     #[test]
     fn in_blocks_above_night_limit() {
         let cfg = cfg_in();
-        let (night, st) = ts_for_local_time(cfg, cfg.night_start, 0);
+        let (night, st) = ts_for_local_time(cfg, cfg.night_start(), 0);
         let tx =
             TransactionIntent::new("user_in_300k", 300_000, false, true, night, st, 1_000, true)
                 .unwrap();
@@ -881,7 +733,7 @@ mod tests {
     #[test]
     fn in_approves_exactly_at_night_limit() {
         let cfg = cfg_in();
-        let (night, st) = ts_for_local_time(cfg, cfg.night_start, 0);
+        let (night, st) = ts_for_local_time(cfg, cfg.night_start(), 0);
         let tx = TransactionIntent::new(
             "user_in_exact",
             200_000,
@@ -904,7 +756,7 @@ mod tests {
     #[test]
     fn in_blocks_one_cent_above_night_limit() {
         let cfg = cfg_in();
-        let (night, st) = ts_for_local_time(cfg, cfg.night_start, 0);
+        let (night, st) = ts_for_local_time(cfg, cfg.night_start(), 0);
         let tx = TransactionIntent::new(
             "user_in_one_cent",
             200_001,
@@ -929,7 +781,7 @@ mod tests {
     #[test]
     fn jp_approves_below_night_limit() {
         let cfg = cfg_jp();
-        let (night, st) = ts_for_local_time(cfg, cfg.night_start, 0);
+        let (night, st) = ts_for_local_time(cfg, cfg.night_start(), 0);
         let tx =
             TransactionIntent::new("user_jp_300k", 300_000, false, true, night, st, 1_000, true)
                 .unwrap();
@@ -944,7 +796,7 @@ mod tests {
     #[test]
     fn jp_blocks_above_night_limit() {
         let cfg = cfg_jp();
-        let (night, st) = ts_for_local_time(cfg, cfg.night_start, 0);
+        let (night, st) = ts_for_local_time(cfg, cfg.night_start(), 0);
         let tx =
             TransactionIntent::new("user_jp_500k", 500_000, false, true, night, st, 1_000, true)
                 .unwrap();
@@ -959,7 +811,7 @@ mod tests {
     #[test]
     fn jp_approves_exactly_at_night_limit() {
         let cfg = cfg_jp();
-        let (night, st) = ts_for_local_time(cfg, cfg.night_start, 0);
+        let (night, st) = ts_for_local_time(cfg, cfg.night_start(), 0);
         let tx = TransactionIntent::new(
             "user_jp_exact",
             450_000,
@@ -982,7 +834,7 @@ mod tests {
     #[test]
     fn jp_blocks_one_cent_above_night_limit() {
         let cfg = cfg_jp();
-        let (night, st) = ts_for_local_time(cfg, cfg.night_start, 0);
+        let (night, st) = ts_for_local_time(cfg, cfg.night_start(), 0);
         let tx = TransactionIntent::new(
             "user_jp_one_cent",
             450_001,
@@ -1007,7 +859,7 @@ mod tests {
     #[test]
     fn gb_approves_below_night_limit() {
         let cfg = cfg_gb();
-        let (night, st) = ts_for_local_time(cfg, cfg.night_start, 0);
+        let (night, st) = ts_for_local_time(cfg, cfg.night_start(), 0);
         let tx =
             TransactionIntent::new("user_gb_200k", 200_000, false, true, night, st, 1_000, true)
                 .unwrap();
@@ -1022,7 +874,7 @@ mod tests {
     #[test]
     fn gb_blocks_above_night_limit() {
         let cfg = cfg_gb();
-        let (night, st) = ts_for_local_time(cfg, cfg.night_start, 0);
+        let (night, st) = ts_for_local_time(cfg, cfg.night_start(), 0);
         let tx =
             TransactionIntent::new("user_gb_400k", 400_000, false, true, night, st, 1_000, true)
                 .unwrap();
@@ -1037,7 +889,7 @@ mod tests {
     #[test]
     fn gb_approves_exactly_at_night_limit() {
         let cfg = cfg_gb();
-        let (night, st) = ts_for_local_time(cfg, cfg.night_start, 0);
+        let (night, st) = ts_for_local_time(cfg, cfg.night_start(), 0);
         let tx = TransactionIntent::new(
             "user_gb_exact",
             350_000,
@@ -1060,7 +912,7 @@ mod tests {
     #[test]
     fn gb_blocks_one_cent_above_night_limit() {
         let cfg = cfg_gb();
-        let (night, st) = ts_for_local_time(cfg, cfg.night_start, 0);
+        let (night, st) = ts_for_local_time(cfg, cfg.night_start(), 0);
         let tx = TransactionIntent::new(
             "user_gb_one_cent",
             350_001,
@@ -1085,7 +937,7 @@ mod tests {
     #[test]
     fn kr_approves_below_night_limit() {
         let cfg = cfg_kr();
-        let (night, st) = ts_for_local_time(cfg, cfg.night_start, 0);
+        let (night, st) = ts_for_local_time(cfg, cfg.night_start(), 0);
         let tx =
             TransactionIntent::new("user_kr_300k", 300_000, false, true, night, st, 1_000, true)
                 .unwrap();
@@ -1100,7 +952,7 @@ mod tests {
     #[test]
     fn kr_blocks_above_night_limit() {
         let cfg = cfg_kr();
-        let (night, st) = ts_for_local_time(cfg, cfg.night_start, 0);
+        let (night, st) = ts_for_local_time(cfg, cfg.night_start(), 0);
         let tx =
             TransactionIntent::new("user_kr_450k", 450_000, false, true, night, st, 1_000, true)
                 .unwrap();
@@ -1115,7 +967,7 @@ mod tests {
     #[test]
     fn kr_approves_exactly_at_night_limit() {
         let cfg = cfg_kr();
-        let (night, st) = ts_for_local_time(cfg, cfg.night_start, 0);
+        let (night, st) = ts_for_local_time(cfg, cfg.night_start(), 0);
         let tx = TransactionIntent::new(
             "user_kr_exact",
             380_000,
@@ -1138,7 +990,7 @@ mod tests {
     #[test]
     fn kr_blocks_one_cent_above_night_limit() {
         let cfg = cfg_kr();
-        let (night, st) = ts_for_local_time(cfg, cfg.night_start, 0);
+        let (night, st) = ts_for_local_time(cfg, cfg.night_start(), 0);
         let tx = TransactionIntent::new(
             "user_kr_one_cent",
             380_001,
@@ -1572,25 +1424,11 @@ mod tests {
 
         let (decision_br, _trace_br, _hash_br) = evaluate_with_config(
             &tx,
-            EngineConfig {
-                tz_offset_minutes: -180,
-                night_start: 20,
-                night_end: 6,
-                night_limit_cents: 100_000,
-                aml_amount_cents: 5_000_000,
-                aml_risk_bps: 9_000,
-            },
+            EngineConfig::new(-180, 20, 6, 100_000, 5_000_000, 9_000).expect("valid test config"),
         );
         let (decision_jp, _trace_jp, _hash_jp) = evaluate_with_config(
             &tx,
-            EngineConfig {
-                tz_offset_minutes: 540,
-                night_start: 20,
-                night_end: 6,
-                night_limit_cents: 100_000,
-                aml_amount_cents: 5_000_000,
-                aml_risk_bps: 9_000,
-            },
+            EngineConfig::new(540, 20, 6, 100_000, 5_000_000, 9_000).expect("valid test config"),
         );
 
         assert_eq!(decision_br, FinalDecision::Approved);
