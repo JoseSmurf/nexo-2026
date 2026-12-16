@@ -105,7 +105,9 @@ if [[ "${#scan_dirs[@]}" -gt 0 ]]; then
   # Known exceptions:
   # - src/api.rs: test-only Zig verifier helper inside #[cfg(test)] module
   # - src/bin/trust_core_validate.rs: explicit local operator tooling binary
-  allowed_process_spawn_files='^src[\\/](api\.rs|bin[\\/]trust_core_validate\.rs):'
+  # - tests/nexo_witness_bin.rs: end-to-end test executing only this
+  #   repository's own nexo-witness binary via CARGO_BIN_EXE_nexo-witness
+  allowed_process_spawn_files='^(src[\\/](api\.rs|bin[\\/]trust_core_validate\.rs)|tests[\\/]nexo_witness_bin\.rs):'
   check_rust_pattern 'std::process::Command' "runtime process execution in sensitive Rust paths" "process spawning can expand command-injection and runtime trust surface" "$allowed_process_spawn_files"
   check_rust_pattern 'Command::new\(' "runtime process execution constructor in sensitive Rust paths" "process spawning can expand command-injection and runtime trust surface" "$allowed_process_spawn_files"
   check_rust_pattern 'std::ptr' "raw pointer API usage in sensitive Rust paths" "raw pointer usage can bypass safety guarantees"
