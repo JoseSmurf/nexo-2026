@@ -17,7 +17,7 @@ if [[ ! -f "$ARTIFACT_FORMAT_DOC" ]]; then
   echo "docs/NEXO_ARTIFACT_FORMAT_V1.md not found"
   exit 1
 fi
-for schema_id in audit_record_v2 trace_v4 nexo_audit_chain_anchor_v1 nexo_audit_chain_anchor_rotation_v1 nexo_anchor_witness_cosignature_v1 nexo_anchor_witness_memory_v1; do
+for schema_id in audit_record_v2 trace_v4 nexo_audit_chain_anchor_v1 nexo_audit_chain_anchor_rotation_v1 nexo_anchor_witness_cosignature_v1 nexo_anchor_witness_memory_v1 nexo_checkpoint_v1 nexo_spec_vectors_v1; do
   if ! grep -Fq "$schema_id" "$ARTIFACT_FORMAT_DOC"; then
     echo "Artifact format doc is missing schema identifier: $schema_id"
     exit 1
@@ -33,6 +33,9 @@ grep -Fq "audit_record_v2" "$ROOT_DIR/tools/zig/src/verify.zig" || { echo "tools
 grep -Fq "trace_v4" "$ROOT_DIR/tools/zig/src/verify.zig" || { echo "tools/zig/src/verify.zig missing trace_v4"; exit 1; }
 grep -Fq "nexo_audit_chain_anchor_v1" "$ROOT_DIR/tools/zig/src/anchor.zig" || { echo "tools/zig/src/anchor.zig missing nexo_audit_chain_anchor_v1"; exit 1; }
 grep -Fq "nexo_audit_chain_anchor_rotation_v1" "$ROOT_DIR/tools/zig/src/anchor.zig" || { echo "tools/zig/src/anchor.zig missing nexo_audit_chain_anchor_rotation_v1"; exit 1; }
+grep -Fq "nexo_checkpoint_v1" "$ROOT_DIR/src/audit/checkpoint.rs" || { echo "src/audit/checkpoint.rs missing nexo_checkpoint_v1"; exit 1; }
+grep -Fq "nexo_spec_vectors_v1" "$ROOT_DIR/fixtures/spec_vectors_v1.json" || { echo "fixtures/spec_vectors_v1.json missing nexo_spec_vectors_v1"; exit 1; }
+grep -Fq "nexo_checkpoint_v1" "$ROOT_DIR/tools/zig/src/anchor.zig" || { echo "tools/zig/src/anchor.zig missing nexo_checkpoint_v1"; exit 1; }
 grep -Fq "nexo_anchor_witness_cosignature_v1" "$ROOT_DIR/tools/zig/src/anchor.zig" || { echo "tools/zig/src/anchor.zig missing nexo_anchor_witness_cosignature_v1"; exit 1; }
 grep -Fq "docs/NEXO_ARTIFACT_FORMAT_V1.md" "$README_PATH" || { echo "README.md does not point at docs/NEXO_ARTIFACT_FORMAT_V1.md"; exit 1; }
 echo "Artifact format contract consistency check passed."

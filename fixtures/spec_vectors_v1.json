@@ -1,0 +1,201 @@
+{
+  "schema": "nexo_spec_vectors_v1",
+  "note": "Shared positive/negative vectors (Wycheproof-inspired, no dependency). Mutations apply to the named committed fixture; root/witness keys and tip/count come from outside the artifact, as a real verifier receives them. Fixture keys sign fixtures only.",
+  "root_key_hex": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+  "witness_key_hex": "d54207da194977dcf46adbfec2bc2e75b52d5a8a42184fedfdc00024f0e3e8da",
+  "tip_record_hash": "e9f9d76f205895e051e182d3d1bd64605e9a2fda73cf88e3f1714901a8716db1",
+  "record_count": 2,
+  "anchor_fixture": "anchor_direct.json",
+  "cases": [
+    {
+      "id": "anchor-direct-accept",
+      "kind": "anchor",
+      "base": "anchor_direct.json",
+      "expect": "accept",
+      "set": {},
+      "remove": []
+    },
+    {
+      "id": "anchor-legacy-accept",
+      "kind": "anchor",
+      "base": "anchor_legacy.json",
+      "expect": "accept",
+      "set": {},
+      "remove": []
+    },
+    {
+      "id": "anchor-rotated-accept",
+      "kind": "anchor",
+      "base": "anchor_rotated.json",
+      "expect": "accept",
+      "set": {},
+      "remove": []
+    },
+    {
+      "id": "anchor-unknown-schema",
+      "kind": "anchor",
+      "base": "anchor_direct.json",
+      "expect": "reject",
+      "set": {
+        "schema": "nexo_audit_chain_anchor_v2"
+      },
+      "remove": []
+    },
+    {
+      "id": "anchor-unknown-algorithm",
+      "kind": "anchor",
+      "base": "anchor_direct.json",
+      "expect": "reject",
+      "set": {
+        "algorithm_id": "ml-dsa-65"
+      },
+      "remove": []
+    },
+    {
+      "id": "anchor-downgrade-strip-algorithm",
+      "kind": "anchor",
+      "base": "anchor_direct.json",
+      "expect": "reject",
+      "set": {},
+      "remove": [
+        "algorithm_id"
+      ]
+    },
+    {
+      "id": "anchor-height-below-count",
+      "kind": "anchor",
+      "base": "anchor_direct.json",
+      "expect": "reject",
+      "set": {
+        "absolute_height": 1
+      },
+      "remove": []
+    },
+    {
+      "id": "anchor-tip-tamper",
+      "kind": "anchor",
+      "base": "anchor_direct.json",
+      "expect": "reject",
+      "set": {
+        "tip_record_hash": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "remove": []
+    },
+    {
+      "id": "anchor-count-tamper",
+      "kind": "anchor",
+      "base": "anchor_direct.json",
+      "expect": "reject",
+      "set": {
+        "record_count": 3
+      },
+      "remove": []
+    },
+    {
+      "id": "anchor-key-id-tamper",
+      "kind": "anchor",
+      "base": "anchor_direct.json",
+      "expect": "reject",
+      "set": {
+        "key_id": "00000000000000000000000000000000"
+      },
+      "remove": []
+    },
+    {
+      "id": "anchor-signature-tamper",
+      "kind": "anchor",
+      "base": "anchor_direct.json",
+      "expect": "reject",
+      "set": {
+        "signature_hex": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "remove": []
+    },
+    {
+      "id": "anchor-rotations-null",
+      "kind": "anchor",
+      "base": "anchor_direct.json",
+      "expect": "reject",
+      "set": {
+        "rotations": null
+      },
+      "remove": []
+    },
+    {
+      "id": "witness-growth-accept",
+      "kind": "witness",
+      "base": "witness_growth.json",
+      "expect": "accept",
+      "set": {},
+      "remove": []
+    },
+    {
+      "id": "witness-genesis-accept",
+      "kind": "witness",
+      "base": "witness_genesis.json",
+      "expect": "accept",
+      "set": {},
+      "remove": []
+    },
+    {
+      "id": "witness-unknown-schema",
+      "kind": "witness",
+      "base": "witness_growth.json",
+      "expect": "reject",
+      "set": {
+        "schema": "nexo_anchor_witness_cosignature_v2"
+      },
+      "remove": []
+    },
+    {
+      "id": "witness-unknown-algorithm",
+      "kind": "witness",
+      "base": "witness_growth.json",
+      "expect": "reject",
+      "set": {
+        "algorithm_id": "ml-dsa-65"
+      },
+      "remove": []
+    },
+    {
+      "id": "witness-transplant-anchor-signature",
+      "kind": "witness",
+      "base": "witness_growth.json",
+      "expect": "reject",
+      "set": {
+        "anchor_signature_hex": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "remove": []
+    },
+    {
+      "id": "witness-future-previous-count",
+      "kind": "witness",
+      "base": "witness_growth.json",
+      "expect": "reject",
+      "set": {
+        "previous_record_count": 99
+      },
+      "remove": []
+    },
+    {
+      "id": "witness-key-id-tamper",
+      "kind": "witness",
+      "base": "witness_growth.json",
+      "expect": "reject",
+      "set": {
+        "witness_key_id": "00000000000000000000000000000000"
+      },
+      "remove": []
+    },
+    {
+      "id": "witness-signature-tamper",
+      "kind": "witness",
+      "base": "witness_growth.json",
+      "expect": "reject",
+      "set": {
+        "signature_hex": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "remove": []
+    }
+  ]
+}

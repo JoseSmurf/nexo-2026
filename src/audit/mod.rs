@@ -1,6 +1,8 @@
 pub mod anchor;
+pub mod checkpoint;
 pub mod hash;
 pub mod record;
+pub mod spec_vectors;
 pub mod witness;
 
 pub use hash::{audit_hash, audit_hash_with_algo, AuditHashAlgo};

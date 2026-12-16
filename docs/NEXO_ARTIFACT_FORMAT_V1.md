@@ -475,6 +475,124 @@ verifies co-signatures offline (`--witness` with
 from outside the file; it deliberately does not read witness memory,
 because memory is local state of whoever co-signs, not proof.
 
+## Canonical form, grammar, and the unknown (rule)
+
+A stranger must be able to implement a verifier from this document
+alone. The rules below are binding; where today's implementations
+diverge, the divergence is named in place, never silently tolerated.
+
+### Grammar (ABNF, RFC 5234 style)
+
+```abnf
+audit-file      = *( record-line LF )
+record-line     = json-object            ; audit_record_v2 shape above
+anchor-file     = json-object            ; nexo_audit_chain_anchor_v1
+witness-file    = json-object            ; nexo_anchor_witness_cosignature_v1
+checkpoint-file = "nexo_checkpoint_v1" LF
+                  "tip_record_hash=" hex64 LF
+                  "record_count=" uint LF
+                  [ "absolute_height=" uint LF ]
+                  [ "algorithm_id=" algorithm-id LF ]
+                  "anchored_at_utc_ms=" uint LF
+                  "anchor_public_key_hex=" hex64 LF
+                  "anchor_signature_hex=" hex128 LF
+hex64           = 64( DIGIT / %x61-66 )  ; lowercase only
+hex128          = 128( DIGIT / %x61-66 )
+uint            = "0" / ( %x31-39 *DIGIT ) ; no sign, no leading zero
+algorithm-id    = "ed25519"              ; only value accepted today
+json-object     = <one JSON object, UTF-8, no duplicate keys>
+```
+
+### Canonicality rules
+
+1. **Hex is lowercase-exact** in every hash, key, key_id and
+   signature field. Uppercase is not an alternative spelling.
+   Declared divergence: the Rust signature parser also accepts
+   uppercase; the Zig verifier and the checkpoint refuse it — the
+   fail-closed direction. Writers must emit lowercase.
+2. **Integers** are JSON numbers with no fraction, exponent, sign or
+   leading zero, inside the field's range (`u64`, `risk_bps` fits
+   `u16`). A float spelling of an integer is a schema error, not a
+   rounding opportunity. Declared divergence: integers above the
+   signed 64-bit maximum are refused by the Zig JSON parser while
+   Rust accepts the full `u64` range — again fail-closed.
+3. **Duplicate JSON keys are a schema error** in anchor and witness
+   sidecars (both verifiers refuse); a reader must never pick the
+   first or last copy by habit.
+4. **`trace_json` hashing** uses minified JSON with object keys in
+   lexicographic order (see the sharp edge above). Array order is
+   semantic everywhere; object key order is not, except there.
+5. **Optional means absent**, never `null`, for `rotations`,
+   `absolute_height`, `algorithm_id` and checkpoint optional lines.
+   `null` where absence is meant is a schema error, except the
+   legacy record fields documented as nullable above.
+6. **Strings hash as UTF-8 bytes** under length-prefixed framing;
+   no Unicode normalization is applied or permitted to change bytes.
+
+### Signature domains (complete list)
+
+Every signed or hashed message starts with exactly one domain tag,
+length-prefixed. No tag is reused across purposes; a signature made
+for one purpose can never verify for another.
+
+| Domain tag | Purpose | Signed by |
+| --- | --- | --- |
+| `trace_v4` | trace hash (`audit_hash`) | — (hash) |
+| `audit_record_v2` | record hash | — (hash) |
+| `nexo_audit_chain_anchor_v1` | anchor message | anchor key |
+| `nexo_audit_chain_anchor_v1:key_id` | key_id derivation | — (hash) |
+| `nexo_audit_chain_anchor_rotation_v1` | rotation step | previous key |
+| `nexo_anchor_witness_cosignature_v1` | witness co-signature | witness key |
+
+The checkpoint adds no domain and no signature: it is a projection
+of the anchor, cross-checked field for field (below).
+
+### The unknown: refusal table (rule)
+
+Anything not listed as accepted is refused explicitly. There is no
+best-effort mode.
+
+| Unknown thing | Verdict |
+| --- | --- |
+| `schema` other than the exact identifier | reject, schema error |
+| `algorithm_id` present and not `ed25519` (e.g. `ml-dsa-65`) | reject, even if the signature would verify |
+| `absolute_height` without `algorithm_id` | reject (downgrade strip) |
+| `hash_algo` not in the table above | reject, schema error |
+| trace variant, severity or `final_decision` not listed | reject, schema error |
+| duplicate JSON key in a sidecar | reject, schema error |
+| `rotations: null` | reject, schema error |
+| uppercase or non-hex characters in hex fields | reject (Zig/checkpoint); declared Rust divergence above |
+| unknown JSON field outside the hash contract | ignore for verification; preserve exactly or refuse on rewrite |
+| unknown checkpoint line, duplicate or out of order | reject, schema error |
+| checkpoint field disagreeing with its anchor | reject, tampering |
+
+### Exportable checkpoint (`nexo_checkpoint_v1`)
+
+A canonical text projection of a signed anchor, for channels that
+mangle JSON. Fixed line order per the grammar above, `key=value`,
+LF endings, one trailing newline, optional lines omitted never
+blank. It carries no new trust: a verifier parses it strictly
+(unknown, duplicated, out-of-order or non-canonical lines refused)
+and cross-checks every field against the anchor sidecar, whose
+signature is verified as usual. A checkpoint alone proves nothing;
+a checkpoint disagreeing with its anchor is tampering. Both
+verifiers implement it (Rust `audit::checkpoint`, Zig
+`verifyCheckpoint`) against the same golden text for
+`fixtures/anchor_direct.json`.
+
+### Shared specification vectors (`nexo_spec_vectors_v1`)
+
+`fixtures/spec_vectors_v1.json` is one committed file of named
+positive/negative cases — Wycheproof-inspired in shape (case id,
+expected accept/reject), with no dependency on that project. Each
+case mutates a committed fixture (`set`/`remove` top-level fields);
+root key, witness key, tip and count come from outside the artifact.
+The same 20 cases execute in the Rust verifier
+(`audit::spec_vectors`) and the offline Zig verifier
+(`tools/zig/src/anchor.zig`); disagreement between them is a defect
+against this document. Fixture keys sign fixtures only.
+
+
 ## Compatibility rules
 
 These rules bind every future change to this format family.
@@ -524,6 +642,8 @@ them and recompute these hashes:
   second record's `prev_record_hash` equal to it.
 - `fixtures/audit_sample.jsonl`, `fixtures/audit_sample_blocked.jsonl` —
   base-mode records without chain fields.
+- `fixtures/spec_vectors_v1.json` — 20 shared accept/reject cases
+  executed by both verifiers (above).
 - `fixtures/audit_rust_blake3.jsonl`, `fixtures/audit_rust_shake512.jsonl`,
   `fixtures/audit_rust_hybrid.jsonl` — Rust-generated records per
   algorithm family.

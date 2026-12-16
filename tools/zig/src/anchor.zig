@@ -732,3 +732,163 @@ test "anchor and witness reject unknown algorithm_id and tampered absolute heigh
         verifySidecars(alloc, anchor_json, TEST_ROOT_KEY_HEX, TEST_TIP, 2, bad_witness_alg, TEST_WITNESS_KEY_HEX),
     );
 }
+
+// ---------------------------------------------------------------------------
+// Exportable text checkpoint (nexo_checkpoint_v1): canonical projection
+// of a signed anchor, cross-checked field for field. Carries no new
+// trust; unknown, duplicated or out-of-order lines fail closed.
+// ---------------------------------------------------------------------------
+
+pub const CHECKPOINT_SCHEMA = "nexo_checkpoint_v1";
+
+fn parseCanonicalU64(value: []const u8) ?u64 {
+    if (value.len == 0) return null;
+    if (value.len > 1 and value[0] == '0') return null;
+    for (value) |c| {
+        if (c < '0' or c > '9') return null;
+    }
+    return std.fmt.parseInt(u64, value, 10) catch null;
+}
+
+pub fn verifyCheckpoint(
+    alloc: std.mem.Allocator,
+    checkpoint_text: []const u8,
+    anchor_json: []const u8,
+) schema.VerifyResult {
+    if (!std.mem.endsWith(u8, checkpoint_text, "\n")) return .SchemaInvalid;
+    if (std.mem.indexOfScalar(u8, checkpoint_text, '\r') != null) return .SchemaInvalid;
+    var anchor_parsed = std.json.parseFromSlice(std.json.Value, alloc, anchor_json, .{}) catch return .SchemaInvalid;
+    defer anchor_parsed.deinit();
+    const anchor_obj = switch (anchor_parsed.value) {
+        .object => |o| o,
+        else => return .SchemaInvalid,
+    };
+    const expected_keys = [_][]const u8{
+        "tip_record_hash",        "record_count",   "absolute_height",
+        "algorithm_id",           "anchored_at_utc_ms",
+        "anchor_public_key_hex",  "anchor_signature_hex",
+    };
+    var seen = [_]bool{false} ** expected_keys.len;
+    var cursor: usize = 0;
+    var lines = std.mem.splitScalar(u8, checkpoint_text[0 .. checkpoint_text.len - 1], '\n');
+    const first = lines.next() orelse return .SchemaInvalid;
+    if (!std.mem.eql(u8, first, CHECKPOINT_SCHEMA)) return .SchemaInvalid;
+    while (lines.next()) |line| {
+        const eq = std.mem.indexOfScalar(u8, line, '=') orelse return .SchemaInvalid;
+        const key = line[0..eq];
+        const value = line[eq + 1 ..];
+        var position: ?usize = null;
+        for (expected_keys, 0..) |candidate, i| {
+            if (std.mem.eql(u8, candidate, key)) position = i;
+        }
+        const pos = position orelse return .SchemaInvalid;
+        if (pos < cursor or seen[pos]) return .SchemaInvalid;
+        cursor = pos + 1;
+        seen[pos] = true;
+        // Cross-check against the anchor field for field.
+        const anchor_key: []const u8 = switch (pos) {
+            5 => "public_key_hex",
+            6 => "signature_hex",
+            else => key,
+        };
+        switch (pos) {
+            1, 2, 4 => {
+                const parsed = parseCanonicalU64(value) orelse return .SchemaInvalid;
+                const anchor_value = schema.getU64(anchor_obj, anchor_key) orelse return .Tampering;
+                if (parsed != anchor_value) return .Tampering;
+            },
+            3 => {
+                if (!std.mem.eql(u8, value, "ed25519")) return .SchemaInvalid;
+                const anchor_value = reqString(anchor_obj, anchor_key) orelse return .Tampering;
+                if (!std.mem.eql(u8, value, anchor_value)) return .Tampering;
+            },
+            else => {
+                const hex_len: usize = if (pos == 6) 128 else 64;
+                if (!schema.isHexLowerN(value, hex_len)) return .SchemaInvalid;
+                const anchor_value = reqString(anchor_obj, anchor_key) orelse return .Tampering;
+                if (!std.mem.eql(u8, value, anchor_value)) return .Tampering;
+            },
+        }
+    }
+    // Required lines present; optional height/algorithm mirror anchor.
+    for ([_]usize{ 0, 1, 4, 5, 6 }) |i| {
+        if (!seen[i]) return .SchemaInvalid;
+    }
+    if (seen[2] != (anchor_obj.get("absolute_height") != null)) return .Tampering;
+    if (seen[3] != (anchor_obj.get("algorithm_id") != null)) return .Tampering;
+    return .Ok;
+}
+
+test "checkpoint golden text cross-checks anchor and rejects drift" {
+    const alloc = std.testing.allocator;
+    const anchor_json = try readFixture(alloc, "../../fixtures/anchor_direct.json");
+    defer alloc.free(anchor_json);
+    const golden =
+        "nexo_checkpoint_v1\n" ++
+        "tip_record_hash=" ++ TEST_TIP ++ "\n" ++
+        "record_count=2\n" ++
+        "absolute_height=2\n" ++
+        "algorithm_id=ed25519\n" ++
+        "anchored_at_utc_ms=1771845406900\n" ++
+        "anchor_public_key_hex=" ++ TEST_ROOT_KEY_HEX ++ "\n" ++
+        "anchor_signature_hex=bfe3cfcd553a179f4d4b62b2fd0a47a181688f6762e4cce1ced786dced0c533bca585830fab07a797198945b64814c55e38e8bbac7d0a62265a1b8919715380b\n";
+    try std.testing.expectEqual(schema.VerifyResult.Ok, verifyCheckpoint(alloc, golden, anchor_json));
+    const drifted = try std.mem.replaceOwned(u8, alloc, golden, "record_count=2", "record_count=3");
+    defer alloc.free(drifted);
+    try std.testing.expectEqual(schema.VerifyResult.Tampering, verifyCheckpoint(alloc, drifted, anchor_json));
+    const padded = try std.mem.replaceOwned(u8, alloc, golden, "record_count=2", "record_count=02");
+    defer alloc.free(padded);
+    try std.testing.expectEqual(schema.VerifyResult.SchemaInvalid, verifyCheckpoint(alloc, padded, anchor_json));
+    const unknown_alg = try std.mem.replaceOwned(u8, alloc, golden, "ed25519", "ml-dsa-65");
+    defer alloc.free(unknown_alg);
+    try std.testing.expectEqual(schema.VerifyResult.SchemaInvalid, verifyCheckpoint(alloc, unknown_alg, anchor_json));
+}
+
+test "spec vectors v1 agree with zig verifier" {
+    const alloc = std.testing.allocator;
+    const doc_text = try readFixture(alloc, "../../fixtures/spec_vectors_v1.json");
+    defer alloc.free(doc_text);
+    var doc = try std.json.parseFromSlice(std.json.Value, alloc, doc_text, .{});
+    defer doc.deinit();
+    const root_obj = doc.value.object;
+    try std.testing.expectEqualStrings("nexo_spec_vectors_v1", root_obj.get("schema").?.string);
+    const cases = root_obj.get("cases").?.array;
+    try std.testing.expectEqual(@as(usize, 20), cases.items.len);
+
+    const anchor_json = try readFixture(alloc, "../../fixtures/anchor_direct.json");
+    defer alloc.free(anchor_json);
+    var anchor_parsed = try std.json.parseFromSlice(std.json.Value, alloc, anchor_json, .{});
+    defer anchor_parsed.deinit();
+    const anchor_check = verifyAnchorObject(anchor_parsed.value.object, TEST_ROOT_KEY_HEX, TEST_TIP, 2);
+    try std.testing.expectEqual(schema.VerifyResult.Ok, anchor_check.result);
+    const anchor_fields = anchor_check.fields.?;
+
+    for (cases.items) |case| {
+        const case_obj = case.object;
+        const base = case_obj.get("base").?.string;
+        const path = try std.fmt.allocPrint(alloc, "../../fixtures/{s}", .{base});
+        defer alloc.free(path);
+        const base_text = try readFixture(alloc, path);
+        defer alloc.free(base_text);
+        var parsed = try std.json.parseFromSlice(std.json.Value, alloc, base_text, .{});
+        defer parsed.deinit();
+        var obj = parsed.value.object;
+        var set_it = case_obj.get("set").?.object.iterator();
+        while (set_it.next()) |entry| {
+            try obj.put(alloc, entry.key_ptr.*, entry.value_ptr.*);
+        }
+        for (case_obj.get("remove").?.array.items) |field| {
+            _ = obj.orderedRemove(field.string);
+        }
+        const kind = case_obj.get("kind").?.string;
+        const result = if (std.mem.eql(u8, kind, "anchor"))
+            verifyAnchorObject(obj, TEST_ROOT_KEY_HEX, TEST_TIP, 2).result
+        else
+            verifyWitnessObject(obj, TEST_WITNESS_KEY_HEX, anchor_fields);
+        const expect_accept = std.mem.eql(u8, case_obj.get("expect").?.string, "accept");
+        if ((result == .Ok) != expect_accept) {
+            std.debug.print("spec vector {s}: got {s}\n", .{ case_obj.get("id").?.string, @tagName(result) });
+            return error.SpecVectorMismatch;
+        }
+    }
+}
