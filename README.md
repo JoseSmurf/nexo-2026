@@ -29,7 +29,7 @@ If you are reviewing NEXO, start with this evidence pack (reading map + contract
 - `docs/NEXO_COMPARISON_AND_POSITIONING.md` (adjacent categories: what NEXO is similar to, where it differs, what it should not be compared as)
 - `docs/NEXO_ARCHITECTURE_DIAGRAM.md` (visual architecture map: verified backbone + role-bounded surfaces)
 - `docs/NEXO_ARCHITECTURE_EVIDENCE.md`
-- `docs/NEXO_THREAT_MODEL.md`
+- `docs/NEXO_THREAT_MODEL.md` (named adversaries, trust hypotheses, invariants, verification/quorum policy, falsification criteria; first page: 0 independent witnesses in production today)
 - `docs/NEXO_REPRODUCIBILITY_REPORT.md`
 - `docs/NEXO_TEST_MATRIX.md`
 - `docs/NEXO_THREAT_TO_TEST_MAP_V1.md` (threat -> control -> reproducible check map)
