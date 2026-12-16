@@ -3,7 +3,8 @@ use std::path::Path;
 
 use ed25519_dalek::SigningKey;
 use syntax_engine::audit::anchor::{
-    sign_chain_tip, sign_chain_tip_with_rotations, sign_key_rotation,
+    sign_chain_tip, sign_chain_tip_agile, sign_chain_tip_with_rotations_at_height,
+    sign_key_rotation,
 };
 use syntax_engine::audit::witness::AnchorWitness;
 use syntax_engine::audit_store::AuditRecord;
@@ -47,6 +48,7 @@ fn write_fixture(
         sha3_shadow: None,
         prev_record_hash: None,
         record_hash: None,
+        absolute_height: None,
     };
 
     let line = serde_json::to_string(&record)?;
@@ -85,14 +87,14 @@ fn write_anchor_fixtures(fixtures_dir: &Path) -> Result<(), Box<dyn std::error::
     let witness_key = SigningKey::from_bytes(&[21u8; 32]);
     let anchored_at = 1_771_845_406_900u64;
 
-    let direct = sign_chain_tip(&root, &tip, 2, anchored_at);
+    let direct = sign_chain_tip_agile(&root, &tip, 2, Some(2), anchored_at);
     fs::write(
         fixtures_dir.join("anchor_direct.json"),
         format!("{}\n", serde_json::to_string_pretty(&direct)?),
     )?;
 
-    // Pre-rotation shape: no key_id, no rotations field on the wire.
-    let mut legacy = direct.clone();
+    // Pre-seam shape: legacy message, no key_id/algorithm/height.
+    let mut legacy = sign_chain_tip(&root, &tip, 2, anchored_at);
     legacy.key_id = None;
     fs::write(
         fixtures_dir.join("anchor_legacy.json"),
@@ -113,7 +115,14 @@ fn write_anchor_fixtures(fixtures_dir: &Path) -> Result<(), Box<dyn std::error::
             None,
         )?,
     ];
-    let rotated = sign_chain_tip_with_rotations(&rotated_twice, rotations, &tip, 2, anchored_at)?;
+    let rotated = sign_chain_tip_with_rotations_at_height(
+        &rotated_twice,
+        rotations,
+        &tip,
+        2,
+        Some(2),
+        anchored_at,
+    )?;
     fs::write(
         fixtures_dir.join("anchor_rotated.json"),
         format!("{}\n", serde_json::to_string_pretty(&rotated)?),
@@ -128,7 +137,7 @@ fn write_anchor_fixtures(fixtures_dir: &Path) -> Result<(), Box<dyn std::error::
     )?;
 
     // Growth co-signature: memory at height 1, extension is record 2.
-    let first_anchor = sign_chain_tip(&root, &first_tip, 1, anchored_at - 500);
+    let first_anchor = sign_chain_tip_agile(&root, &first_tip, 1, Some(1), anchored_at - 500);
     let mut witness = AnchorWitness::new(witness_key, root.verifying_key());
     witness.cosign(&first_anchor, &records[..1], anchored_at - 400)?;
     let growth = witness.cosign(&direct, &records[1..], anchored_at + 1_000)?;

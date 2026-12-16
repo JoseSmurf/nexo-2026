@@ -2,11 +2,14 @@
   "schema": "nexo_anchor_witness_cosignature_v1",
   "tip_record_hash": "e9f9d76f205895e051e182d3d1bd64605e9a2fda73cf88e3f1714901a8716db1",
   "record_count": 2,
+  "absolute_height": 2,
+  "algorithm_id": "ed25519",
   "anchor_public_key_hex": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
-  "anchor_signature_hex": "3dc7c88d4ab515a0a3afc91c72ff97ef37f707adfa89849a32d6bc5bf9a625daaec8c7470e6f9c965395bafc8a4b892e83f815b8205284169da0e50c36b6c50d",
+  "anchor_signature_hex": "bfe3cfcd553a179f4d4b62b2fd0a47a181688f6762e4cce1ced786dced0c533bca585830fab07a797198945b64814c55e38e8bbac7d0a62265a1b8919715380b",
   "previous_record_count": 0,
+  "previous_absolute_height": 0,
   "witness_public_key_hex": "d54207da194977dcf46adbfec2bc2e75b52d5a8a42184fedfdc00024f0e3e8da",
   "witness_key_id": "aa3a846ab2c0f60c6b0e089a3f778ae8",
   "witnessed_at_utc_ms": 1771845407900,
-  "signature_hex": "45f3c8499865f5cbe0a52e0d5bf363381ee92316098857c8b4f68faccb73818042c03d01421e51c032df7f27c9154f38b37265dd1831646d10fc5b2dee5ddb08"
+  "signature_hex": "828aa735d392fef2f6a4da7e821ff99695d7dea5ca4c94e33db13ba9802f18bf235549e4e2bca72250450c2458dbab2f8ee57a6078125d5df0e9b6aed656c20d"
 }

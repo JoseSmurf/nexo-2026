@@ -82,6 +82,21 @@ fn computeRecordHashV2Hex(alloc: std.mem.Allocator, root_obj: std.json.ObjectMap
     crypto.hashField(&hasher, "final_decision", final_decision);
     crypto.hashField(&hasher, "trace_json", trace_json);
     crypto.hashField(&hasher, "prev_record_hash", prev_record_hash);
+    // Additive absolute height: absent/null hashes byte-identically
+    // to legacy; present binds the height into record_hash.
+    if (root_obj.get("absolute_height")) |height_val| {
+        switch (height_val) {
+            .null => {},
+            .integer => |n| {
+                if (n < 1) return error.SchemaInvalid;
+                const height = std.math.cast(u64, n) orelse return error.SchemaInvalid;
+                var height_buf: [8]u8 = undefined;
+                std.mem.writeInt(u64, &height_buf, height, .little);
+                crypto.hashField(&hasher, "absolute_height", &height_buf);
+            },
+            else => return error.SchemaInvalid,
+        }
+    }
     crypto.pushU64Le(&hasher, timestamp_utc_ms);
     crypto.pushU64Le(&hasher, amount_cents);
     crypto.pushU16Le(&hasher, risk_bps);

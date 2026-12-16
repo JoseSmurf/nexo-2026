@@ -151,9 +151,11 @@ order:
     minified JSON serialization of the `trace` value with object keys
     in lexicographic (sorted) order, as the Rust writer emits it
 12. `hash_field("prev_record_hash", prev_record_hash or "")`
-13. `u64_le(timestamp_utc_ms)`
-14. `u64_le(amount_cents)`
-15. `u16_le(risk_bps)`
+13. Only when `absolute_height` is present (additive, below):
+    `hash_field("absolute_height", u64_le(absolute_height))`
+14. `u64_le(timestamp_utc_ms)`
+15. `u64_le(amount_cents)`
+16. `u16_le(risk_bps)`
 
 `record_hash` does not cover itself. Optional string fields hash as the
 empty string when missing or null; any other JSON type for them is a
@@ -172,6 +174,14 @@ same `record_hash`.
 - The first record has `prev_record_hash` null.
 - Every later record's `prev_record_hash` equals the previous record's
   `record_hash`.
+- `absolute_height` (optional, additive) is the 1-based count of
+  records ever appended, assigned by the store when known: genesis
+  is 1, a tail carrying a height increments it, a legacy chain still
+  holding genesis counts retained records. A legacy chain already
+  trimmed has an unknown offset, so height stays absent rather than
+  invented. When present it is bound into `record_hash` (step 13),
+  so retention cannot renumber what remains; absent hashes
+  byte-identically to legacy.
 - Retention may truncate old records from the head of the file; the
   first retained record then points at a record no longer in the file.
   A truncated file still verifies record-by-record, but chain
@@ -202,6 +212,8 @@ the chain tip to an operator Ed25519 key. It lives in the sidecar file
 | `schema` | string | Exactly `nexo_audit_chain_anchor_v1` |
 | `tip_record_hash` | lowercase hex string (64) | `record_hash` of the last record in the file |
 | `record_count` | unsigned integer | Number of records currently in the file (retained window, after any truncation) |
+| `absolute_height` | unsigned integer, optional | Records ever appended, independent of retention. Current writer emits it when known; absent on legacy anchors or unknown-offset chains. When present: inside the signed agile message, must be >= `record_count`, and requires `algorithm_id` |
+| `algorithm_id` | string, optional | Signature algorithm seam. Absent = legacy Ed25519. Present must be exactly `ed25519` today; anything else (for example a future post-quantum id) is refused fail-closed by both verifiers until they are taught it — never reinterpreted. This is a seam, not a post-quantum claim: no ML-DSA signature is produced or accepted today, because the available Rust signers are unaudited or heavy enough to break the light core |
 | `anchored_at_utc_ms` | unsigned integer | Anchor time; on the append path, the appended record's `timestamp_utc_ms` |
 | `public_key_hex` | lowercase hex string (64) | Ed25519 verifying key, 32 bytes |
 | `key_id` | lowercase hex string (32) | Identifier derived from `public_key_hex` (below). Optional only for compatibility: anchors written before key rotation have no `key_id`. The current writer always emits it |
@@ -236,12 +248,25 @@ When `key_id` is present it must equal this derivation from
 though `key_id` is not itself inside the signed message, because the
 derivation binds it to the key the signature is checked against.
 
-The signed message is domain-separated and length-prefixed:
+The signed message is domain-separated and length-prefixed. Legacy
+anchors (neither `algorithm_id` nor `absolute_height`) use:
 
 ```text
 u32_le(len("nexo_audit_chain_anchor_v1")) || "nexo_audit_chain_anchor_v1"
 || u32_le(len(tip_record_hash)) || tip_record_hash   (hex text bytes)
 || u64_le(record_count)
+|| u64_le(anchored_at_utc_ms)
+```
+
+Agile anchors (either field present) bind both fields:
+
+```text
+u32_le(len("nexo_audit_chain_anchor_v1")) || "nexo_audit_chain_anchor_v1"
+|| u32_le(len(tip_record_hash)) || tip_record_hash
+|| u32_le(len(algorithm_id)) || algorithm_id
+|| u64_le(record_count)
+|| presence byte (1 if absolute_height present, else 0)
+|| u64_le(absolute_height or 0)
 || u64_le(anchored_at_utc_ms)
 ```
 
@@ -275,6 +300,7 @@ predecessor. Each element of `rotations` is one step:
 | `new_public_key_hex` | lowercase hex string (64) | The successor key being named |
 | `rotated_at_utc_ms` | unsigned integer | When the rotation takes effect |
 | `new_key_valid_until_utc_ms` | unsigned integer, optional | End of the new key's declared validity window; omitted means the rotation declares no expiry |
+| `algorithm_id` | string, optional | Same seam as the anchor; when present it is inside the signed rotation message (after `new_key_id`) and must be `ed25519` today |
 | `signature_hex` | lowercase hex string (128) | Ed25519 signature by the *previous* key |
 
 The signed rotation message is domain-separated and length-prefixed:
@@ -373,10 +399,13 @@ A co-signature is one JSON object:
 | --- | --- | --- |
 | `schema` | string | Exactly `nexo_anchor_witness_cosignature_v1` |
 | `tip_record_hash` | lowercase hex string (64) | The co-signed anchor's tip |
-| `record_count` | unsigned integer | The co-signed anchor's height |
+| `record_count` | unsigned integer | Retained records in the co-signed anchor |
+| `absolute_height` | unsigned integer, optional | Absolute height co-signed; must equal the anchor's |
+| `algorithm_id` | string, optional | Same seam as the anchor; present must be `ed25519` today |
 | `anchor_public_key_hex` | lowercase hex string (64) | The anchor's signing key (after any rotation) |
 | `anchor_signature_hex` | lowercase hex string (128) | The anchor's signature, binding this co-signature to that exact anchor |
-| `previous_record_count` | unsigned integer | Height consistency was proved from; 0 means genesis |
+| `previous_record_count` | unsigned integer | Retained count consistency was proved from; 0 means genesis |
+| `previous_absolute_height` | unsigned integer, optional | Absolute height consistency was proved from; 0 means genesis |
 | `previous_tip_record_hash` | lowercase hex string (64), optional | Remembered tip consistency was proved from; omitted exactly when `previous_record_count` is 0 |
 | `witness_public_key_hex` | lowercase hex string (64) | The witness's Ed25519 verifying key |
 | `witness_key_id` | lowercase hex string (32) | Same `key_id` derivation as the anchor, applied to the witness key |
@@ -392,8 +421,11 @@ u32_le(len("nexo_anchor_witness_cosignature_v1")) || "nexo_anchor_witness_cosign
 || u32_le(len(anchor_signature_hex)) || anchor_signature_hex
 || u32_le(len(witness_public_key_hex)) || witness_public_key_hex
 || u32_le(len(witness_key_id)) || witness_key_id
+|| (agile only) u32_le(len(algorithm_id)) || algorithm_id
 || u64_le(record_count)
 || u64_le(previous_record_count)
+|| (agile only) presence byte + u64_le(absolute_height or 0)
+|| (agile only) presence byte + u64_le(previous_absolute_height or 0)
 || presence byte (1 if previous_tip_record_hash present, else 0)
 || u32_le(len(previous_tip_record_hash or "")) || previous_tip_record_hash or ""
 || u64_le(witnessed_at_utc_ms)
@@ -411,7 +443,8 @@ onto a different anchor.
 Witness memory is one JSON object (`nexo_anchor_witness_memory_v1`):
 `schema`, `anchor_root_public_key_hex` (the root key watched),
 `witness_public_key_hex` (the witness's own key),
-`last_record_count`, `last_tip_record_hash`, and
+`last_record_count`, `last_absolute_height` (optional, legacy
+memory has none), `last_tip_record_hash`, and
 `last_witnessed_at_utc_ms`. It is written to a sibling temp file and
 renamed over the target. Restoring a missing file means first
 contact; a present but malformed, wrong-schema, or foreign memory
@@ -428,12 +461,15 @@ co-signature must stay within a max gap (default half the retention
 window, 2,500 of 5,000 records), well before retention trims the
 records proving descent; a chain already cut by retention (genesis
 or the remembered tip trimmed away) is refused with a named error,
-never signed. `record_count` counts retained records, not absolute
-height, so a witness that falls behind the window cannot recover
-from the file alone — absolute height is a future format version.
+never signed. With absolute height on anchor and memory, growth is
+proved across a saturated retention window where `record_count`
+stops moving; without it (legacy), the old retained-count semantics
+and named cut apply. A witness whose remembered tip was trimmed
+away still cannot recover from the file alone.
 
-**Today (known gaps):** the format carries no absolute height
-(above), a recorded limit, not silent behavior. The Zig verifier
+**Today (known gaps):** the algorithm seam accepts only `ed25519`;
+post-quantum signing waits for an audited, light signer, declared
+here rather than faked. The Zig verifier
 verifies co-signatures offline (`--witness` with
 `--witness-key-hex`, strict Ed25519) against the expected witness key
 from outside the file; it deliberately does not read witness memory,

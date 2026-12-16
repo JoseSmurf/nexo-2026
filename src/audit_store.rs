@@ -29,6 +29,13 @@ pub struct AuditRecord {
     pub prev_record_hash: Option<String>,
     #[serde(default)]
     pub record_hash: Option<String>,
+    /// Absolute height (1-based, records ever appended), assigned by
+    /// the store when known. Additive: legacy records have none.
+    /// When present it is bound into `record_hash` (see
+    /// `compute_record_hash`), so a retained window still proves how
+    /// much history retention trimmed before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub absolute_height: Option<u64>,
 }
 
 fn default_hash_algo() -> String {
@@ -229,12 +236,13 @@ impl AuditStore {
             record.timestamp_utc_ms,
         )
         .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))?;
-        let (tip, count) = self.append_inner(record)?;
-        let anchor = crate::audit::anchor::sign_chain_tip_with_rotations(
+        let (tip, count, absolute_height) = self.append_inner(record)?;
+        let anchor = crate::audit::anchor::sign_chain_tip_with_rotations_at_height(
             signing_key,
             rotations,
             &tip,
             count,
+            absolute_height,
             record.timestamp_utc_ms,
         )
         .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))?;
@@ -295,11 +303,12 @@ impl AuditStore {
         .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))?;
         let mut rotations = existing.rotations;
         rotations.push(rotation);
-        let anchor = crate::audit::anchor::sign_chain_tip_with_rotations(
+        let anchor = crate::audit::anchor::sign_chain_tip_with_rotations_at_height(
             new_signing_key,
             rotations,
             &tip,
             count,
+            existing.absolute_height,
             rotated_at_utc_ms,
         )
         .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))?;
@@ -380,7 +389,7 @@ impl AuditStore {
             .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))
     }
 
-    fn append_inner(&self, record: &AuditRecord) -> io::Result<(String, u64)> {
+    fn append_inner(&self, record: &AuditRecord) -> io::Result<(String, u64, Option<u64>)> {
         self.ready()?;
         let _guard = self.inner.lock.lock().expect("audit store lock poisoned");
         let process_guard = AppendLockGuard::acquire(&self.inner.path)?;
@@ -416,8 +425,32 @@ impl AuditStore {
             None
         };
 
+        // Absolute height, assigned only when known: empty chain is
+        // height 1; a tail carrying a height increments it; a legacy
+        // chain still holding genesis counts its retained records.
+        // A legacy chain already trimmed by retention has an unknown
+        // offset — height stays absent rather than invented.
+        let absolute_height = if lines.is_empty() {
+            Some(1)
+        } else {
+            let tail: AuditRecord = serde_json::from_str(lines.last().expect("non-empty"))
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+            match tail.absolute_height {
+                Some(height) => height.checked_add(1),
+                None => {
+                    let first: AuditRecord = serde_json::from_str(&lines[0])
+                        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+                    if first.prev_record_hash.is_none() {
+                        Some(lines.len() as u64 + 1)
+                    } else {
+                        None
+                    }
+                }
+            }
+        };
         let mut chained = record.clone();
         chained.prev_record_hash = prev_hash;
+        chained.absolute_height = absolute_height;
         chained.record_hash = Some(compute_record_hash(&chained));
 
         lines.push(serde_json::to_string(&chained).map_err(io::Error::other)?);
@@ -433,7 +466,7 @@ impl AuditStore {
         let count = lines.len() as u64;
         write_replace_durable(&self.inner.path, output.as_bytes())?;
         process_guard.release()?;
-        Ok((tip, count))
+        Ok((tip, count, absolute_height))
     }
 
     pub fn verify_existing_artifact_preflight(&self) -> io::Result<()> {
@@ -601,6 +634,7 @@ mod tests {
             sha3_shadow: None,
             prev_record_hash: None,
             record_hash: None,
+            absolute_height: None,
         }
     }
 
@@ -1067,6 +1101,39 @@ mod tests {
         // Unsigned append moves the tip; stale anchor must be rejected.
         store.append(&sample_record("req-3")).expect("append 3");
         assert!(store.verify_anchor(&key.verifying_key()).is_err());
+        let _ = fs::remove_file(store.anchor_path());
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn absolute_height_survives_retention_trim() {
+        let path = std::env::temp_dir().join(format!(
+            "nexo_audit_height_{}.jsonl",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("time")
+                .as_nanos()
+        ));
+        let store = AuditStore::new(&path, 3);
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+        for index in 0..5 {
+            store
+                .append_signed(&sample_record(&format!("req-{index}")), &key)
+                .expect("append signed");
+        }
+        let recent = store.recent(10).expect("recent");
+        assert_eq!(recent.len(), 3, "retention window holds 3");
+        assert_eq!(recent[0].absolute_height, Some(5));
+        assert_eq!(recent[2].absolute_height, Some(3));
+        let anchor: crate::audit::anchor::ChainAnchor =
+            serde_json::from_str(&fs::read_to_string(store.anchor_path()).expect("sidecar"))
+                .expect("anchor parses");
+        assert_eq!(anchor.record_count, 3);
+        assert_eq!(anchor.absolute_height, Some(5));
+        assert_eq!(anchor.algorithm_id.as_deref(), Some("ed25519"));
+        store
+            .verify_anchor(&key.verifying_key())
+            .expect("anchor verifies across trim");
         let _ = fs::remove_file(store.anchor_path());
         let _ = fs::remove_file(path);
     }

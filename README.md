@@ -64,6 +64,12 @@ This pack is intentionally scoped to local, inspectable evidence. It does not cl
     growth since the last co-signature must stay within `--max-gap`
     (default half the 5,000-record retention window), and a chain
     already cut by retention is refused by name, never signed.
+    Absolute height (records ever appended, hash-bound per record)
+    lets growth be proved across a saturated retention window, and
+    `algorithm_id` is the signature-agility seam: absent is legacy
+    Ed25519, present must name `ed25519` today, unknown algorithms
+    refuse fail-closed in Rust and Zig. No post-quantum signature
+    is claimed until an audited, light signer exists.
   - Contract: `docs/NEXO_ARTIFACT_FORMAT_V1.md`
     (`nexo_anchor_witness_cosignature_v1`).
 - `RelayNeutralityProof`
@@ -723,10 +729,10 @@ Use `.env.example` provider sections as the canonical reference for required var
   - `GET /security/status` (admin-gated)
 - Rule profiles include 9 jurisdictions/currencies/regulators.
 - Version: 1.6.1
-- Rust tests: 470
+- Rust tests: 473
 - Julia tests: 218
-- Zig tests: 34
-- Total tests: 722
+- Zig tests: 35
+- Total tests: 726
 - The version above lives in `Cargo.toml` and the test counters are
   measured (`cargo test --all-features -- --list`, every Julia testset in
   `julia/test/runtests.jl`, `zig test src/verify.zig` in `tools/zig`);

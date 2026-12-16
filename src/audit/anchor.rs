@@ -23,6 +23,22 @@ use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
 pub const ANCHOR_SCHEMA: &str = "nexo_audit_chain_anchor_v1";
+/// The only signature algorithm this seam accepts today. The field is
+/// the agility point: a future algorithm (for example a post-quantum
+/// one) enters by naming itself here and teaching both verifiers,
+/// never by silently reinterpreting Ed25519 bytes. Absent means a
+/// legacy object signed before the seam existed, which is Ed25519 by
+/// definition of the legacy message. Present and anything else is
+/// refused fail-closed, even if the signature would verify.
+pub const SIGNATURE_ALGORITHM_ED25519: &str = "ed25519";
+
+/// Fail-closed algorithm gate shared by anchor, rotation and witness.
+pub fn validate_algorithm_id(algorithm_id: Option<&str>) -> Result<(), String> {
+    match algorithm_id {
+        None | Some(SIGNATURE_ALGORITHM_ED25519) => Ok(()),
+        Some(other) => Err(format!("unknown signature algorithm_id: {other}")),
+    }
+}
 pub const ROTATION_SCHEMA: &str = "nexo_audit_chain_anchor_rotation_v1";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -30,6 +46,18 @@ pub struct ChainAnchor {
     pub schema: String,
     pub tip_record_hash: String,
     pub record_count: u64,
+    /// Absolute height of the tip: records ever appended, independent
+    /// of the retention window `record_count` counts. Optional only
+    /// for legacy anchors; the current writer emits it whenever the
+    /// height is known (genesis retained or carried by the previous
+    /// record) and omits it rather than inventing a number when a
+    /// pre-height chain was already trimmed. When present it is
+    /// inside the signed message and must be >= `record_count`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub absolute_height: Option<u64>,
+    /// Signature algorithm seam (see [`SIGNATURE_ALGORITHM_ED25519`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub algorithm_id: Option<String>,
     pub anchored_at_utc_ms: u64,
     pub public_key_hex: String,
     /// Derived from `public_key_hex` (see [`key_id_for`]). Optional only
@@ -70,6 +98,9 @@ pub struct AnchorKeyRotation {
     /// operator decision outside this format.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_key_valid_until_utc_ms: Option<u64>,
+    /// Algorithm that signed this step; same seam as the anchor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub algorithm_id: Option<String>,
     /// Ed25519 signature by the *previous* key over the rotation
     /// message (see `docs/NEXO_ARTIFACT_FORMAT_V1.md`).
     pub signature_hex: String,
@@ -158,6 +189,52 @@ fn anchor_message(tip_record_hash: &str, record_count: u64, anchored_at_utc_ms: 
     msg
 }
 
+/// Agile anchor message: used exactly when `algorithm_id` or
+/// `absolute_height` is present, so both fields are signature-bound
+/// and cannot be altered or stripped without failing verification.
+/// Legacy anchors (neither field) keep the byte-identical legacy
+/// message above.
+fn anchor_message_agile(anchor: &ChainAnchor) -> Vec<u8> {
+    let mut msg = Vec::new();
+    for field in [
+        ANCHOR_SCHEMA.as_bytes(),
+        anchor.tip_record_hash.as_bytes(),
+        anchor
+            .algorithm_id
+            .as_deref()
+            .unwrap_or(SIGNATURE_ALGORITHM_ED25519)
+            .as_bytes(),
+    ] {
+        msg.extend_from_slice(&(field.len() as u32).to_le_bytes());
+        msg.extend_from_slice(field);
+    }
+    msg.extend_from_slice(&anchor.record_count.to_le_bytes());
+    match anchor.absolute_height {
+        Some(height) => {
+            msg.push(1);
+            msg.extend_from_slice(&height.to_le_bytes());
+        }
+        None => {
+            msg.push(0);
+            msg.extend_from_slice(&0u64.to_le_bytes());
+        }
+    }
+    msg.extend_from_slice(&anchor.anchored_at_utc_ms.to_le_bytes());
+    msg
+}
+
+fn anchor_signed_message(anchor: &ChainAnchor) -> Vec<u8> {
+    if anchor.algorithm_id.is_some() || anchor.absolute_height.is_some() {
+        anchor_message_agile(anchor)
+    } else {
+        anchor_message(
+            &anchor.tip_record_hash,
+            anchor.record_count,
+            anchor.anchored_at_utc_ms,
+        )
+    }
+}
+
 /// Domain-separated rotation message, signed by the previous key. The
 /// validity window is encoded as a presence byte plus the value (zero
 /// when absent) so "no expiry declared" can never be confused with an
@@ -173,6 +250,10 @@ fn rotation_message(rotation: &AnchorKeyRotation) -> Vec<u8> {
     ] {
         msg.extend_from_slice(&(field.len() as u32).to_le_bytes());
         msg.extend_from_slice(field);
+    }
+    if let Some(algorithm_id) = &rotation.algorithm_id {
+        msg.extend_from_slice(&(algorithm_id.len() as u32).to_le_bytes());
+        msg.extend_from_slice(algorithm_id.as_bytes());
     }
     msg.extend_from_slice(&rotation.rotated_at_utc_ms.to_le_bytes());
     match rotation.new_key_valid_until_utc_ms {
@@ -200,12 +281,41 @@ pub fn sign_chain_tip(
         schema: ANCHOR_SCHEMA.to_string(),
         tip_record_hash: tip_record_hash.to_string(),
         record_count,
+        absolute_height: None,
+        algorithm_id: None,
         anchored_at_utc_ms,
         public_key_hex: to_hex(signing_key.verifying_key().as_bytes()),
         key_id: Some(key_id_for(&signing_key.verifying_key())),
         rotations: Vec::new(),
         signature_hex: to_hex(&signature.to_bytes()),
     }
+}
+
+/// Sign the chain tip with the agility seam declared: `algorithm_id`
+/// is always emitted and `absolute_height` is bound into the signed
+/// message when known. This is what the production writer uses.
+pub fn sign_chain_tip_agile(
+    signing_key: &SigningKey,
+    tip_record_hash: &str,
+    record_count: u64,
+    absolute_height: Option<u64>,
+    anchored_at_utc_ms: u64,
+) -> ChainAnchor {
+    let mut anchor = ChainAnchor {
+        schema: ANCHOR_SCHEMA.to_string(),
+        tip_record_hash: tip_record_hash.to_string(),
+        record_count,
+        absolute_height,
+        algorithm_id: Some(SIGNATURE_ALGORITHM_ED25519.to_string()),
+        anchored_at_utc_ms,
+        public_key_hex: to_hex(signing_key.verifying_key().as_bytes()),
+        key_id: Some(key_id_for(&signing_key.verifying_key())),
+        rotations: Vec::new(),
+        signature_hex: String::new(),
+    };
+    let signature = signing_key.sign(&anchor_message_agile(&anchor));
+    anchor.signature_hex = to_hex(&signature.to_bytes());
+    anchor
 }
 
 /// Sign one rotation step with the previous key, naming the new key.
@@ -233,6 +343,7 @@ pub fn sign_key_rotation(
         new_public_key_hex: to_hex(new_public_key.as_bytes()),
         rotated_at_utc_ms,
         new_key_valid_until_utc_ms,
+        algorithm_id: Some(SIGNATURE_ALGORITHM_ED25519.to_string()),
         signature_hex: String::new(),
     };
     let signature = previous_signing_key.sign(&rotation_message(&rotation));
@@ -267,6 +378,7 @@ pub(crate) fn validate_rotation_chain(
     let mut previous_rotated_at: Option<u64> = None;
     let mut previous_valid_until: Option<u64> = None;
     for rotation in rotations {
+        validate_algorithm_id(rotation.algorithm_id.as_deref())?;
         if rotation.schema != ROTATION_SCHEMA {
             return Err(format!(
                 "unknown anchor rotation schema: {}",
@@ -346,16 +458,37 @@ pub fn sign_chain_tip_with_rotations(
     record_count: u64,
     anchored_at_utc_ms: u64,
 ) -> Result<ChainAnchor, String> {
+    sign_chain_tip_with_rotations_at_height(
+        signing_key,
+        rotations,
+        tip_record_hash,
+        record_count,
+        None,
+        anchored_at_utc_ms,
+    )
+}
+
+/// As [`sign_chain_tip_with_rotations`], binding the absolute height
+/// into the signed agile message when it is known.
+pub fn sign_chain_tip_with_rotations_at_height(
+    signing_key: &SigningKey,
+    rotations: Vec<AnchorKeyRotation>,
+    tip_record_hash: &str,
+    record_count: u64,
+    absolute_height: Option<u64>,
+    anchored_at_utc_ms: u64,
+) -> Result<ChainAnchor, String> {
     validate_rotation_chain(
         &rotations,
         None,
         &to_hex(signing_key.verifying_key().as_bytes()),
         anchored_at_utc_ms,
     )?;
-    let mut anchor = sign_chain_tip(
+    let mut anchor = sign_chain_tip_agile(
         signing_key,
         tip_record_hash,
         record_count,
+        absolute_height,
         anchored_at_utc_ms,
     );
     anchor.rotations = rotations;
@@ -389,6 +522,15 @@ pub fn verify_chain_anchor(
     if anchor.schema != ANCHOR_SCHEMA {
         return Err(format!("unknown anchor schema: {}", anchor.schema));
     }
+    validate_algorithm_id(anchor.algorithm_id.as_deref())?;
+    if anchor.absolute_height.is_some() && anchor.algorithm_id.is_none() {
+        return Err("anchor absolute_height requires algorithm_id".to_string());
+    }
+    if let Some(height) = anchor.absolute_height {
+        if height < anchor.record_count || height == 0 {
+            return Err("anchor absolute_height is below its retained record_count".to_string());
+        }
+    }
     if anchor.tip_record_hash != current_tip_record_hash {
         return Err("anchor tip does not match current chain tip".to_string());
     }
@@ -408,11 +550,7 @@ pub fn verify_chain_anchor(
         }
     }
     let signature = parse_signature_hex(&anchor.signature_hex)?;
-    let msg = anchor_message(
-        &anchor.tip_record_hash,
-        anchor.record_count,
-        anchor.anchored_at_utc_ms,
-    );
+    let msg = anchor_signed_message(anchor);
     anchor_key
         .verify_strict(&msg, &signature)
         .map_err(|_| "anchor signature verification failed".to_string())
@@ -634,6 +772,46 @@ mod tests {
         assert!(err.contains("validity window"), "unexpected error: {err}");
         // An empty window is refused at signing time.
         assert!(sign_key_rotation(&old, &new.verifying_key(), 2_000, Some(2_000)).is_err());
+    }
+
+    #[test]
+    fn agile_anchor_binds_algorithm_and_absolute_height() {
+        let k = key(7);
+        let tip = "a".repeat(64);
+        // Retained window of 3, absolute height 9: retention trimmed 6.
+        let anchor = sign_chain_tip_agile(&k, &tip, 3, Some(9), 1_000);
+        assert_eq!(anchor.algorithm_id.as_deref(), Some("ed25519"));
+        assert!(verify_chain_anchor(&anchor, &k.verifying_key(), &tip, 3).is_ok());
+        // Unknown algorithm refused even though signature is valid.
+        let mut forged = anchor.clone();
+        forged.algorithm_id = Some("ml-dsa-65".to_string());
+        let err = verify_chain_anchor(&forged, &k.verifying_key(), &tip, 3)
+            .expect_err("unknown algorithm must fail closed");
+        assert!(err.contains("algorithm_id"), "unexpected error: {err}");
+        // Height is signature-bound: altering or stripping it fails.
+        let mut forged = anchor.clone();
+        forged.absolute_height = Some(10);
+        assert!(verify_chain_anchor(&forged, &k.verifying_key(), &tip, 3).is_err());
+        let mut forged = anchor.clone();
+        forged.absolute_height = None;
+        assert!(verify_chain_anchor(&forged, &k.verifying_key(), &tip, 3).is_err());
+        let mut forged = anchor;
+        forged.algorithm_id = None;
+        assert!(verify_chain_anchor(&forged, &k.verifying_key(), &tip, 3).is_err());
+        // Height below retained count is incoherent, refused by name.
+        let incoherent = sign_chain_tip_agile(&k, &tip, 3, Some(2), 1_000);
+        let err = verify_chain_anchor(&incoherent, &k.verifying_key(), &tip, 3)
+            .expect_err("height below count must fail closed");
+        assert!(err.contains("absolute_height"), "unexpected error: {err}");
+        // Rotation steps carry the seam too; unknown is refused.
+        let new = key(9);
+        let mut rotation =
+            sign_key_rotation(&k, &new.verifying_key(), 2_000, None).expect("rotate");
+        assert_eq!(rotation.algorithm_id.as_deref(), Some("ed25519"));
+        rotation.algorithm_id = Some("rsa".to_string());
+        let mut anchor = sign_chain_tip_agile(&new, &tip, 3, Some(9), 3_000);
+        anchor.rotations = vec![rotation];
+        assert!(verify_chain_anchor(&anchor, &k.verifying_key(), &tip, 3).is_err());
     }
 
     #[test]

@@ -53,6 +53,12 @@ pub fn compute_record_hash(record: &AuditRecord) -> String {
         b"prev_record_hash",
         record.prev_record_hash.as_deref().unwrap_or("").as_bytes(),
     );
+    // Additive height binding: legacy records (no height) hash
+    // byte-identically to before; a record carrying a height binds
+    // it, so trimming the window cannot renumber what remains.
+    if let Some(height) = record.absolute_height {
+        hash_field(&mut h, b"absolute_height", &height.to_le_bytes());
+    }
     h.update(&record.timestamp_utc_ms.to_le_bytes());
     h.update(&record.amount_cents.to_le_bytes());
     h.update(&record.risk_bps.to_le_bytes());
@@ -136,6 +142,7 @@ mod tests {
             sha3_shadow: None,
             prev_record_hash: None,
             record_hash: None,
+            absolute_height: None,
         }
     }
 

@@ -34,9 +34,11 @@ const Ed25519 = std.crypto.sign.Ed25519;
 const AnchorFields = struct {
     tip_record_hash: []const u8,
     record_count: u64,
+    absolute_height: ?u64,
     public_key_hex: []const u8,
     signature_hex: []const u8,
 };
+
 
 fn parseHexLowerExact(comptime N: usize, s: []const u8) ?[N]u8 {
     if (s.len != N * 2) return null;
@@ -191,6 +193,14 @@ fn validateRotationChain(
             .invalid => return .SchemaInvalid,
         };
         const signature_hex = reqString(obj, "signature_hex") orelse return .SchemaInvalid;
+        const rotation_algorithm = switch (optString(obj, "algorithm_id")) {
+            .absent => null,
+            .present => |s| s,
+            .invalid => return .SchemaInvalid,
+        };
+        if (rotation_algorithm) |alg| {
+            if (!std.mem.eql(u8, alg, "ed25519")) return .SchemaInvalid;
+        }
 
         if (std.mem.eql(u8, previous_key_hex, new_key_hex)) return .Tampering;
         if (!std.mem.eql(u8, previous_key_hex, expected_previous)) return .Tampering;
@@ -217,6 +227,7 @@ fn validateRotationChain(
         msg.field(new_key_hex);
         msg.field(previous_key_id);
         msg.field(new_key_id);
+        if (rotation_algorithm) |alg| msg.field(alg);
         msg.u64le(rotated_at);
         if (valid_until) |until| {
             msg.byte(1);
@@ -262,6 +273,23 @@ fn verifyAnchorObject(
     const anchored_at = schema.getU64(obj, "anchored_at_utc_ms") orelse return .{ .result = .SchemaInvalid, .fields = null };
     const public_key_hex = reqString(obj, "public_key_hex") orelse return .{ .result = .SchemaInvalid, .fields = null };
     const signature_hex = reqString(obj, "signature_hex") orelse return .{ .result = .SchemaInvalid, .fields = null };
+    const absolute_height = switch (optU64(obj, "absolute_height")) {
+        .absent => null,
+        .present => |v| v,
+        .invalid => return .{ .result = .SchemaInvalid, .fields = null },
+    };
+    const algorithm_id = switch (optString(obj, "algorithm_id")) {
+        .absent => null,
+        .present => |s| s,
+        .invalid => return .{ .result = .SchemaInvalid, .fields = null },
+    };
+    if (algorithm_id) |alg| {
+        if (!std.mem.eql(u8, alg, "ed25519")) return .{ .result = .SchemaInvalid, .fields = null };
+    }
+    if (absolute_height != null and algorithm_id == null) return .{ .result = .Tampering, .fields = null };
+    if (absolute_height) |height| {
+        if (height < record_count or height == 0) return .{ .result = .Tampering, .fields = null };
+    }
     const key_id = switch (optString(obj, "key_id")) {
         .absent => null,
         .present => |s| s,
@@ -294,7 +322,19 @@ fn verifyAnchorObject(
     var msg = Msg{};
     msg.field(ANCHOR_SCHEMA);
     msg.field(tip);
-    msg.u64le(record_count);
+    if (algorithm_id != null or absolute_height != null) {
+        msg.field(algorithm_id orelse "ed25519");
+        msg.u64le(record_count);
+        if (absolute_height) |height| {
+            msg.byte(1);
+            msg.u64le(height);
+        } else {
+            msg.byte(0);
+            msg.u64le(0);
+        }
+    } else {
+        msg.u64le(record_count);
+    }
     msg.u64le(anchored_at);
     const sig_result = verifyStrictHex(public_key_hex, signature_hex, msg.slice());
     if (sig_result != .Ok) return .{ .result = sig_result, .fields = null };
@@ -304,6 +344,7 @@ fn verifyAnchorObject(
         .fields = .{
             .tip_record_hash = tip,
             .record_count = record_count,
+            .absolute_height = absolute_height,
             .public_key_hex = public_key_hex,
             .signature_hex = signature_hex,
         },
@@ -324,6 +365,26 @@ fn verifyWitnessObject(
     const anchor_key_hex = reqString(obj, "anchor_public_key_hex") orelse return .SchemaInvalid;
     const anchor_signature_hex = reqString(obj, "anchor_signature_hex") orelse return .SchemaInvalid;
     const previous_count = schema.getU64(obj, "previous_record_count") orelse return .SchemaInvalid;
+    const absolute_height = switch (optU64(obj, "absolute_height")) {
+        .absent => null,
+        .present => |v| v,
+        .invalid => return .SchemaInvalid,
+    };
+    const previous_height = switch (optU64(obj, "previous_absolute_height")) {
+        .absent => null,
+        .present => |v| v,
+        .invalid => return .SchemaInvalid,
+    };
+    const algorithm_id = switch (optString(obj, "algorithm_id")) {
+        .absent => null,
+        .present => |s| s,
+        .invalid => return .SchemaInvalid,
+    };
+    if (algorithm_id) |alg| {
+        if (!std.mem.eql(u8, alg, "ed25519")) return .SchemaInvalid;
+    }
+    if (absolute_height != anchor.absolute_height) return .Tampering;
+    if (absolute_height != null and previous_height != null and previous_height.? > absolute_height.?) return .Tampering;
     const previous_tip = switch (optString(obj, "previous_tip_record_hash")) {
         .absent => null,
         .present => |s| s,
@@ -347,7 +408,8 @@ fn verifyWitnessObject(
     if (previous_count > record_count) return .Tampering;
     if (previous_count == 0 and previous_tip != null) return .Tampering;
     if (previous_count != 0 and previous_tip == null) return .Tampering;
-    if (previous_count == record_count) {
+    const height_grew = absolute_height != null and previous_height != null and previous_height.? < absolute_height.?;
+    if (previous_count == record_count and !height_grew) {
         if (previous_tip) |prev_tip| {
             if (!std.mem.eql(u8, prev_tip, tip)) return .Tampering;
         }
@@ -364,8 +426,22 @@ fn verifyWitnessObject(
     msg.field(anchor_signature_hex);
     msg.field(witness_public_key_hex);
     msg.field(witness_key_id);
+    if (algorithm_id != null or absolute_height != null or previous_height != null) {
+        msg.field(algorithm_id orelse "ed25519");
+    }
     msg.u64le(record_count);
     msg.u64le(previous_count);
+    if (algorithm_id != null or absolute_height != null or previous_height != null) {
+        for ([_]?u64{ absolute_height, previous_height }) |height| {
+            if (height) |h| {
+                msg.byte(1);
+                msg.u64le(h);
+            } else {
+                msg.byte(0);
+                msg.u64le(0);
+            }
+        }
+    }
     if (previous_tip) |prev_tip| {
         msg.byte(1);
         msg.field(prev_tip);
@@ -522,7 +598,7 @@ test "anchor rejects tip and count drift from the file" {
 
 test "anchor rejects tampered signature and key_id" {
     const alloc = std.testing.allocator;
-    const bad_sig = try mutatedFixture(alloc, "../../fixtures/anchor_direct.json", "\"signature_hex\": \"3", "\"signature_hex\": \"4");
+    const bad_sig = try mutatedFixture(alloc, "../../fixtures/anchor_direct.json", "\"signature_hex\": \"b", "\"signature_hex\": \"c");
     defer alloc.free(bad_sig);
     try std.testing.expectEqual(
         schema.VerifyResult.Tampering,
@@ -580,13 +656,13 @@ test "anchor rejects unknown schema, rotations null and duplicate keys" {
 
 test "anchor rejects uppercase and non-ascii signature hex without panicking" {
     const alloc = std.testing.allocator;
-    const upper = try mutatedFixture(alloc, "../../fixtures/anchor_direct.json", "\"signature_hex\": \"3dc7", "\"signature_hex\": \"3DC7");
+    const upper = try mutatedFixture(alloc, "../../fixtures/anchor_direct.json", "\"signature_hex\": \"bfe3", "\"signature_hex\": \"BFE3");
     defer alloc.free(upper);
     try std.testing.expectEqual(
         schema.VerifyResult.SchemaInvalid,
         verifySidecars(alloc, upper, TEST_ROOT_KEY_HEX, TEST_TIP, 2, null, null),
     );
-    const non_ascii = try mutatedFixture(alloc, "../../fixtures/anchor_direct.json", "\"signature_hex\": \"3d", "\"signature_hex\": \"\u{20ac}");
+    const non_ascii = try mutatedFixture(alloc, "../../fixtures/anchor_direct.json", "\"signature_hex\": \"bf", "\"signature_hex\": \"\u{20ac}");
     defer alloc.free(non_ascii);
     try std.testing.expectEqual(
         schema.VerifyResult.SchemaInvalid,
@@ -630,5 +706,29 @@ test "witness rejects tampered key_id and signature" {
     try std.testing.expectEqual(
         schema.VerifyResult.SchemaInvalid,
         verifySidecars(alloc, anchor_json, TEST_ROOT_KEY_HEX, TEST_TIP, 2, bad_sig, TEST_WITNESS_KEY_HEX),
+    );
+}
+
+test "anchor and witness reject unknown algorithm_id and tampered absolute height" {
+    const alloc = std.testing.allocator;
+    const bad_alg = try mutatedFixture(alloc, "../../fixtures/anchor_direct.json", "\"algorithm_id\": \"ed25519\"", "\"algorithm_id\": \"ml-dsa-65\"");
+    defer alloc.free(bad_alg);
+    try std.testing.expectEqual(
+        schema.VerifyResult.SchemaInvalid,
+        verifySidecars(alloc, bad_alg, TEST_ROOT_KEY_HEX, TEST_TIP, 2, null, null),
+    );
+    const bad_height = try mutatedFixture(alloc, "../../fixtures/anchor_direct.json", "\"absolute_height\": 2", "\"absolute_height\": 9");
+    defer alloc.free(bad_height);
+    try std.testing.expectEqual(
+        schema.VerifyResult.Tampering,
+        verifySidecars(alloc, bad_height, TEST_ROOT_KEY_HEX, TEST_TIP, 2, null, null),
+    );
+    const anchor_json = try readFixture(alloc, "../../fixtures/anchor_direct.json");
+    defer alloc.free(anchor_json);
+    const bad_witness_alg = try mutatedFixture(alloc, "../../fixtures/witness_genesis.json", "\"algorithm_id\": \"ed25519\"", "\"algorithm_id\": \"rsa\"");
+    defer alloc.free(bad_witness_alg);
+    try std.testing.expectEqual(
+        schema.VerifyResult.SchemaInvalid,
+        verifySidecars(alloc, anchor_json, TEST_ROOT_KEY_HEX, TEST_TIP, 2, bad_witness_alg, TEST_WITNESS_KEY_HEX),
     );
 }

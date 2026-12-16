@@ -28,7 +28,8 @@ use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
 use super::anchor::{
-    key_id_for, parse_public_key_hex, parse_signature_hex, to_hex, verify_chain_anchor, ChainAnchor,
+    key_id_for, parse_public_key_hex, parse_signature_hex, to_hex, validate_algorithm_id,
+    verify_chain_anchor, ChainAnchor, SIGNATURE_ALGORITHM_ED25519,
 };
 use super::record::compute_record_hash;
 use crate::audit_store::AuditRecord;
@@ -46,6 +47,10 @@ pub struct WitnessMemory {
     pub anchor_root_public_key_hex: String,
     pub witness_public_key_hex: String,
     pub last_record_count: u64,
+    /// Absolute height last co-signed, when known. Legacy memory has
+    /// none; growth then falls back to retained-count semantics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_absolute_height: Option<u64>,
     pub last_tip_record_hash: String,
     pub last_witnessed_at_utc_ms: u64,
 }
@@ -58,9 +63,17 @@ pub struct WitnessCosignature {
     pub schema: String,
     pub tip_record_hash: String,
     pub record_count: u64,
+    /// Absolute height co-signed (mirrors the anchor), when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub absolute_height: Option<u64>,
+    /// Algorithm seam, same rule as the anchor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub algorithm_id: Option<String>,
     pub anchor_public_key_hex: String,
     pub anchor_signature_hex: String,
     pub previous_record_count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_absolute_height: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_tip_record_hash: Option<String>,
     pub witness_public_key_hex: String,
@@ -87,8 +100,39 @@ fn cosignature_message(cosignature: &WitnessCosignature) -> Vec<u8> {
         msg.extend_from_slice(&(field.len() as u32).to_le_bytes());
         msg.extend_from_slice(field);
     }
+    if cosignature.algorithm_id.is_some()
+        || cosignature.absolute_height.is_some()
+        || cosignature.previous_absolute_height.is_some()
+    {
+        let algorithm_id = cosignature
+            .algorithm_id
+            .as_deref()
+            .unwrap_or(SIGNATURE_ALGORITHM_ED25519);
+        msg.extend_from_slice(&(algorithm_id.len() as u32).to_le_bytes());
+        msg.extend_from_slice(algorithm_id.as_bytes());
+    }
     msg.extend_from_slice(&cosignature.record_count.to_le_bytes());
     msg.extend_from_slice(&cosignature.previous_record_count.to_le_bytes());
+    if cosignature.algorithm_id.is_some()
+        || cosignature.absolute_height.is_some()
+        || cosignature.previous_absolute_height.is_some()
+    {
+        for height in [
+            cosignature.absolute_height,
+            cosignature.previous_absolute_height,
+        ] {
+            match height {
+                Some(height) => {
+                    msg.push(1);
+                    msg.extend_from_slice(&height.to_le_bytes());
+                }
+                None => {
+                    msg.push(0);
+                    msg.extend_from_slice(&0u64.to_le_bytes());
+                }
+            }
+        }
+    }
     match &cosignature.previous_tip_record_hash {
         Some(previous_tip) => {
             msg.push(1);
@@ -193,76 +237,97 @@ impl AnchorWitness {
             return Err("witness time predates the anchor it co-signs".to_string());
         }
 
-        let (previous_record_count, previous_tip_record_hash) = match &self.memory {
-            None => {
-                if extension.len() as u64 != anchor.record_count {
-                    return Err(
-                        "witness first contact requires the full chain from genesis".to_string()
+        // Effective height: absolute when known, retained count for
+        // legacy anchors/memory. This is what lets growth be proved
+        // across a saturated retention window, where record_count
+        // stops moving but absolute height does not.
+        let anchor_height = anchor.absolute_height.unwrap_or(anchor.record_count);
+        let (previous_record_count, previous_absolute_height, previous_tip_record_hash) =
+            match &self.memory {
+                None => {
+                    if anchor
+                        .absolute_height
+                        .is_some_and(|h| h > anchor.record_count)
+                    {
+                        return Err(
+                        "witness first contact requires the full chain from genesis;                          absolute height exceeds the retained window"
+                            .to_string(),
                     );
-                }
-                verify_extension(extension, None, &anchor.tip_record_hash)?;
-                (0, None)
-            }
-            Some(memory) => {
-                if witnessed_at_utc_ms < memory.last_witnessed_at_utc_ms {
-                    return Err("witness time moves backwards".to_string());
-                }
-                if anchor.record_count < memory.last_record_count {
-                    return Err(format!(
-                        "witness refuses rewritten history: anchor height {} is below \
-                         the last witnessed height {}",
-                        anchor.record_count, memory.last_record_count
-                    ));
-                }
-                if anchor.record_count == memory.last_record_count {
-                    if anchor.tip_record_hash != memory.last_tip_record_hash {
-                        return Err("witness refuses rewritten history: different tip at the \
-                             last witnessed height"
+                    }
+                    if extension.len() as u64 != anchor.record_count {
+                        return Err("witness first contact requires the full chain from genesis"
                             .to_string());
                     }
-                    if !extension.is_empty() {
-                        return Err("witness extension must be empty when re-co-signing the \
-                             remembered state"
-                            .to_string());
+                    verify_extension(extension, None, &anchor.tip_record_hash)?;
+                    (0, anchor.absolute_height.map(|_| 0), None)
+                }
+                Some(memory) => {
+                    if witnessed_at_utc_ms < memory.last_witnessed_at_utc_ms {
+                        return Err("witness time moves backwards".to_string());
                     }
-                } else {
-                    let expected_len = anchor.record_count - memory.last_record_count;
-                    if extension.len() as u64 != expected_len {
+                    let memory_height = memory
+                        .last_absolute_height
+                        .unwrap_or(memory.last_record_count);
+                    if anchor_height < memory_height {
                         return Err(format!(
-                            "witness refuses forked history: extension of {} records \
-                             does not cover growth from {} to {}",
-                            extension.len(),
-                            memory.last_record_count,
-                            anchor.record_count
+                            "witness refuses rewritten history: anchor height {} is below \
+                         the last witnessed height {}",
+                            anchor_height, memory_height
                         ));
                     }
-                    verify_extension(
-                        extension,
-                        Some(&memory.last_tip_record_hash),
-                        &anchor.tip_record_hash,
-                    )
-                    .map_err(|reason| {
-                        if reason.contains("does not descend") {
-                            format!("witness refuses forked history: {reason}")
-                        } else {
-                            reason
+                    if anchor_height == memory_height {
+                        if anchor.tip_record_hash != memory.last_tip_record_hash {
+                            return Err("witness refuses rewritten history: different tip at the \
+                             last witnessed height"
+                                .to_string());
                         }
-                    })?;
+                        if !extension.is_empty() {
+                            return Err("witness extension must be empty when re-co-signing the \
+                             remembered state"
+                                .to_string());
+                        }
+                    } else {
+                        let expected_len = anchor_height - memory_height;
+                        if extension.len() as u64 != expected_len {
+                            return Err(format!(
+                                "witness refuses forked history: extension of {} records \
+                             does not cover growth from {} to {}",
+                                extension.len(),
+                                memory_height,
+                                anchor_height
+                            ));
+                        }
+                        verify_extension(
+                            extension,
+                            Some(&memory.last_tip_record_hash),
+                            &anchor.tip_record_hash,
+                        )
+                        .map_err(|reason| {
+                            if reason.contains("does not descend") {
+                                format!("witness refuses forked history: {reason}")
+                            } else {
+                                reason
+                            }
+                        })?;
+                    }
+                    (
+                        memory.last_record_count,
+                        memory.last_absolute_height,
+                        Some(memory.last_tip_record_hash.clone()),
+                    )
                 }
-                (
-                    memory.last_record_count,
-                    Some(memory.last_tip_record_hash.clone()),
-                )
-            }
-        };
+            };
 
         let mut cosignature = WitnessCosignature {
             schema: WITNESS_COSIGNATURE_SCHEMA.to_string(),
             tip_record_hash: anchor.tip_record_hash.clone(),
             record_count: anchor.record_count,
+            absolute_height: anchor.absolute_height,
+            algorithm_id: Some(SIGNATURE_ALGORITHM_ED25519.to_string()),
             anchor_public_key_hex: anchor.public_key_hex.clone(),
             anchor_signature_hex: anchor.signature_hex.clone(),
             previous_record_count,
+            previous_absolute_height,
             previous_tip_record_hash,
             witness_public_key_hex: to_hex(self.verifying_key().as_bytes()),
             witness_key_id: key_id_for(&self.verifying_key()),
@@ -277,6 +342,7 @@ impl AnchorWitness {
             anchor_root_public_key_hex: to_hex(self.expected_anchor_root.as_bytes()),
             witness_public_key_hex: to_hex(self.verifying_key().as_bytes()),
             last_record_count: anchor.record_count,
+            last_absolute_height: anchor.absolute_height,
             last_tip_record_hash: anchor.tip_record_hash.clone(),
             last_witnessed_at_utc_ms: witnessed_at_utc_ms,
         });
@@ -379,6 +445,39 @@ pub fn extension_for(
             Ok(records.to_vec())
         }
         Some(memory) => {
+            // Absolute height present on both sides: growth is
+            // expressible even when the retained count is saturated.
+            if let (Some(height), Some(memory_height)) =
+                (anchor.absolute_height, memory.last_absolute_height)
+            {
+                if height <= memory_height {
+                    return Ok(Vec::new());
+                }
+                return match records.iter().position(|record| {
+                    record.record_hash.as_deref() == Some(&memory.last_tip_record_hash)
+                }) {
+                    Some(index) => {
+                        let extension = records[index + 1..].to_vec();
+                        if extension.len() as u64 != height - memory_height {
+                            Err(format!(
+                                "witness refuses a chain cut by retention: extension of \
+                                 {} records does not cover absolute growth from {} to {} \
+                                 (retention window {retention})",
+                                extension.len(),
+                                memory_height,
+                                height
+                            ))
+                        } else {
+                            Ok(extension)
+                        }
+                    }
+                    None => Err(format!(
+                        "witness refuses a chain cut by retention: the last witnessed \
+                         tip is no longer in the audit file (retention window \
+                         {retention}); co-signing cadence fell behind the window"
+                    )),
+                };
+            }
             if anchor.record_count <= memory.last_record_count {
                 // Rollback, rewritten tip, or re-co-signing the
                 // remembered state: cosign() owns the verdict. The one
@@ -426,8 +525,13 @@ pub fn check_cadence(
     anchor: &ChainAnchor,
     max_gap: u64,
 ) -> Result<(), String> {
-    let previous = memory.map_or(0, |memory| memory.last_record_count);
-    let gap = anchor.record_count.saturating_sub(previous);
+    let previous = memory.map_or(0, |memory| {
+        memory
+            .last_absolute_height
+            .unwrap_or(memory.last_record_count)
+    });
+    let height = anchor.absolute_height.unwrap_or(anchor.record_count);
+    let gap = height.saturating_sub(previous);
     if gap > max_gap {
         return Err(format!(
             "witness cadence broken: growth of {gap} records since the last \
@@ -461,9 +565,45 @@ pub fn verify_witness_cosignature(
     {
         return Err("witness cosignature does not match the anchor".to_string());
     }
+    validate_algorithm_id(cosignature.algorithm_id.as_deref())?;
+    if cosignature.absolute_height != anchor.absolute_height {
+        return Err("witness cosignature absolute_height does not match the anchor".to_string());
+    }
     if cosignature.previous_record_count > cosignature.record_count {
         return Err("witness cosignature claims consistency from the future".to_string());
     }
+    if let (Some(height), Some(previous)) = (
+        cosignature.absolute_height,
+        cosignature.previous_absolute_height,
+    ) {
+        if previous > height {
+            return Err("witness cosignature claims consistency from the future".to_string());
+        }
+        if previous == 0 && cosignature.previous_tip_record_hash.is_some() {
+            return Err("witness cosignature names a tip before genesis".to_string());
+        }
+        if previous > 0 && cosignature.previous_tip_record_hash.is_none() {
+            return Err("witness cosignature is missing its previous tip".to_string());
+        }
+        if previous == height
+            && cosignature.previous_tip_record_hash.as_deref()
+                != Some(cosignature.tip_record_hash.as_str())
+        {
+            return Err(
+                "witness cosignature claims same-height consistency to a different tip".to_string(),
+            );
+        }
+    }
+    // Legacy same-height rules apply only without absolute heights:
+    // across a saturated retention window previous_count can equal
+    // record_count while absolute height honestly grew.
+    let height_grew = matches!(
+        (
+            cosignature.absolute_height,
+            cosignature.previous_absolute_height
+        ),
+        (Some(height), Some(previous)) if previous < height
+    );
     match (
         cosignature.previous_record_count,
         &cosignature.previous_tip_record_hash,
@@ -476,7 +616,8 @@ pub fn verify_witness_cosignature(
             return Err("witness cosignature is missing its previous tip".to_string());
         }
         (previous, Some(previous_tip))
-            if previous == cosignature.record_count
+            if !height_grew
+                && previous == cosignature.record_count
                 && previous_tip != &cosignature.tip_record_hash =>
         {
             return Err(
@@ -503,7 +644,7 @@ pub fn verify_witness_cosignature(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audit::anchor::sign_chain_tip;
+    use crate::audit::anchor::{sign_chain_tip, sign_chain_tip_agile};
     use crate::FinalDecision;
 
     fn key(seed: u8) -> SigningKey {
@@ -532,6 +673,7 @@ mod tests {
                 sha3_shadow: None,
                 prev_record_hash: prev.clone(),
                 record_hash: None,
+                absolute_height: Some(index + 1),
             };
             let hash = compute_record_hash(&record);
             record.record_hash = Some(hash.clone());
@@ -546,7 +688,13 @@ mod tests {
             .last()
             .and_then(|record| record.record_hash.clone())
             .expect("non-empty chain");
-        sign_chain_tip(operator, &tip, records.len() as u64, at)
+        sign_chain_tip_agile(
+            operator,
+            &tip,
+            records.len() as u64,
+            records.last().and_then(|record| record.absolute_height),
+            at,
+        )
     }
 
     #[test]
@@ -747,6 +895,7 @@ mod tests {
             anchor_root_public_key_hex: to_hex(operator.verifying_key().as_bytes()),
             witness_public_key_hex: to_hex(key(21).verifying_key().as_bytes()),
             last_record_count: 3,
+            last_absolute_height: None,
             last_tip_record_hash: records[2].record_hash.clone().unwrap(),
             last_witnessed_at_utc_ms: 900,
         };
@@ -762,6 +911,45 @@ mod tests {
         // Stale anchor against this file: refused before any proof.
         let stale = anchor_for(&operator, &records[..4], 1_000);
         assert!(extension_for(&records, &stale, None, 5_000).is_err());
+    }
+
+    #[test]
+    fn witness_grows_across_saturated_retention_window_by_absolute_height() {
+        let (operator, witness_key) = (key(7), key(21));
+        let records = chain("honest", 5);
+        let mut witness = AnchorWitness::new(witness_key.clone(), operator.verifying_key());
+        // Witness at height 3, retained window of 3 (records 1..=3).
+        let anchor = anchor_for(&operator, &records[..3], 1_000);
+        witness
+            .cosign(&anchor, &records[..3], 1_100)
+            .expect("first co-signature");
+        // Window saturated at 3 retained (records 3..=5), count no
+        // longer moves, absolute height 3 -> 5: growth still proves.
+        let retained = &records[2..];
+        let tip = retained.last().unwrap().record_hash.clone().unwrap();
+        let anchor = sign_chain_tip_agile(&operator, &tip, 3, Some(5), 2_000);
+        let extension = extension_for(retained, &anchor, witness.memory(), 3)
+            .expect("extension across saturated window");
+        assert_eq!(extension.len(), 2);
+        let cosig = witness
+            .cosign(&anchor, &extension, 2_100)
+            .expect("growth across saturated window");
+        assert_eq!(cosig.absolute_height, Some(5));
+        assert_eq!(cosig.previous_absolute_height, Some(3));
+        assert_eq!(cosig.algorithm_id.as_deref(), Some("ed25519"));
+        verify_witness_cosignature(&cosig, &witness_key.verifying_key(), &anchor)
+            .expect("co-signature verifies");
+        // Unknown witness algorithm and height tamper both refuse.
+        let mut forged = cosig.clone();
+        forged.algorithm_id = Some("ml-dsa-65".to_string());
+        assert!(
+            verify_witness_cosignature(&forged, &witness_key.verifying_key(), &anchor).is_err()
+        );
+        let mut forged = cosig;
+        forged.absolute_height = Some(6);
+        assert!(
+            verify_witness_cosignature(&forged, &witness_key.verifying_key(), &anchor).is_err()
+        );
     }
 
     #[test]

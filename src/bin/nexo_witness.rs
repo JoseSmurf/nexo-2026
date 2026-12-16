@@ -256,10 +256,15 @@ fn run(config: &Config) -> Result<String, String> {
 
     let remaining = config.retention.saturating_sub(anchor.record_count);
     Ok(format!(
-        "witness co-signed height {} (previous {}), tip {}, retention \
-         window remaining {remaining} records; co-signature at {}",
+        "witness co-signed height {} (previous {}, retained {}), tip {}, \
+         retention window remaining {remaining} records; co-signature at {}",
+        cosignature
+            .absolute_height
+            .unwrap_or(cosignature.record_count),
+        cosignature
+            .previous_absolute_height
+            .unwrap_or(cosignature.previous_record_count),
         cosignature.record_count,
-        cosignature.previous_record_count,
         cosignature.tip_record_hash,
         config.cosignature_path.display()
     ))

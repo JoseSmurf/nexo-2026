@@ -282,6 +282,7 @@ pub(super) async fn evaluate_handler(
         sha3_shadow: sha3_shadow.clone(),
         prev_record_hash: None,
         record_hash: None,
+        absolute_height: None,
     };
 
     if state.audit_enabled {

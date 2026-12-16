@@ -34,6 +34,7 @@ fn record(index: u64) -> AuditRecord {
         sha3_shadow: None,
         prev_record_hash: None,
         record_hash: None,
+        absolute_height: None,
     }
 }
 
