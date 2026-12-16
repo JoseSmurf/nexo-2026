@@ -1,0 +1,8 @@
+{
+  "schema": "nexo_audit_chain_anchor_v1",
+  "tip_record_hash": "e9f9d76f205895e051e182d3d1bd64605e9a2fda73cf88e3f1714901a8716db1",
+  "record_count": 2,
+  "anchored_at_utc_ms": 1771845406900,
+  "public_key_hex": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+  "signature_hex": "3dc7c88d4ab515a0a3afc91c72ff97ef37f707adfa89849a32d6bc5bf9a625daaec8c7470e6f9c965395bafc8a4b892e83f815b8205284169da0e50c36b6c50d"
+}

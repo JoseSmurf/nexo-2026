@@ -1,0 +1,13 @@
+{
+  "schema": "nexo_anchor_witness_cosignature_v1",
+  "tip_record_hash": "e9f9d76f205895e051e182d3d1bd64605e9a2fda73cf88e3f1714901a8716db1",
+  "record_count": 2,
+  "anchor_public_key_hex": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+  "anchor_signature_hex": "3dc7c88d4ab515a0a3afc91c72ff97ef37f707adfa89849a32d6bc5bf9a625daaec8c7470e6f9c965395bafc8a4b892e83f815b8205284169da0e50c36b6c50d",
+  "previous_record_count": 1,
+  "previous_tip_record_hash": "fa75306f29d04f6aafcec77d7dfceb7b44386284e87df8b8c51f5071d01d663f",
+  "witness_public_key_hex": "d54207da194977dcf46adbfec2bc2e75b52d5a8a42184fedfdc00024f0e3e8da",
+  "witness_key_id": "aa3a846ab2c0f60c6b0e089a3f778ae8",
+  "witnessed_at_utc_ms": 1771845407900,
+  "signature_hex": "4b7c61944d29a966c64fa6f15731ba4bfbf69486c53c862d83e39bb51b90edb6f0cea850531e0e8265c413174a2a5270cdbee2e053a63a48e6c51ccf6bb70b0f"
+}

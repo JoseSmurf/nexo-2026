@@ -4,6 +4,7 @@
 const std = @import("std");
 const schema = @import("schema.zig");
 const crypto = @import("crypto.zig");
+pub const anchor = @import("anchor.zig");
 
 pub const VerifyOptions = struct {
     allow_legacy_sha3_256: bool = false,
@@ -846,4 +847,10 @@ test "verifyLine rejects diverging trace and trace_bytes" {
 
     const result = verifyLine(std.testing.allocator, line);
     try std.testing.expectEqual(schema.VerifyResult.SchemaInvalid, result);
+}
+
+test {
+    // Pull anchor.zig tests into this suite: the README Zig counter is
+    // measured from `zig test src/verify.zig`.
+    _ = anchor;
 }

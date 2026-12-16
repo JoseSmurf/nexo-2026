@@ -327,10 +327,14 @@ something the format does silently.
 
 **Today (known gaps):** the root key is still supplied by the
 operator out of band, and rotation cadence and expiry policy are
-operator decisions the format records but does not impose. The Zig
-verifier does not verify the anchor or its rotation chain; anchor
-verification is Rust today. Both are recorded limits, not silent
-behavior.
+operator decisions the format records but does not impose. Both are
+recorded limits, not silent behavior. The Zig verifier verifies the
+anchor and its rotation chain offline (`--anchor` with
+`--root-key-hex`, strict Ed25519), so authorship no longer depends on
+trusting the Rust implementation. One declared divergence: the Zig
+verifier requires lowercase hex everywhere, while the Rust signature
+parser also accepts uppercase; Zig refusing is the fail-closed
+direction.
 
 ### Anchor witness (`nexo_anchor_witness_cosignature_v1`)
 
@@ -428,9 +432,12 @@ never signed. `record_count` counts retained records, not absolute
 height, so a witness that falls behind the window cannot recover
 from the file alone — absolute height is a future format version.
 
-**Today (known gaps):** the Zig verifier does not verify
-co-signatures, and the format carries no absolute height (above).
-Both are recorded limits, not silent behavior.
+**Today (known gaps):** the format carries no absolute height
+(above), a recorded limit, not silent behavior. The Zig verifier
+verifies co-signatures offline (`--witness` with
+`--witness-key-hex`, strict Ed25519) against the expected witness key
+from outside the file; it deliberately does not read witness memory,
+because memory is local state of whoever co-signs, not proof.
 
 ## Compatibility rules
 

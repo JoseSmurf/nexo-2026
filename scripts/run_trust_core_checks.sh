@@ -45,6 +45,15 @@ echo "run_trust_core_checks: julia --project=./julia julia/test/runtests.jl"
 if [[ -n "${ZIG_CMD}" ]]; then
   echo "run_trust_core_checks: cd tools/zig && zig build test"
   (cd tools/zig && "${ZIG_CMD}" build test)
+  # Anchor/witness fixtures are deterministic (test-only seeds in
+  # gen_zig_fixtures); regeneration must not drift, and the Zig CLI
+  # must verify anchor + rotation + witness co-signature offline
+  # against root/witness keys supplied from outside the files.
+  echo "run_trust_core_checks: anchor/witness fixture drift + Zig CLI"
+  "${CARGO_CMD}" run --quiet --bin gen_zig_fixtures
+  git diff --exit-code -- fixtures/anchor_direct.json fixtures/anchor_legacy.json fixtures/anchor_rotated.json fixtures/witness_genesis.json fixtures/witness_growth.json
+  (cd tools/zig && "${ZIG_CMD}" build run -- verify --require-chain ../../fixtures/audit_chain_sample.jsonl --anchor ../../fixtures/anchor_rotated.json --root-key-hex ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c)
+  (cd tools/zig && "${ZIG_CMD}" build run -- verify --require-chain ../../fixtures/audit_chain_sample.jsonl --anchor ../../fixtures/anchor_direct.json --root-key-hex ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c --witness ../../fixtures/witness_growth.json --witness-key-hex d54207da194977dcf46adbfec2bc2e75b52d5a8a42184fedfdc00024f0e3e8da)
 else
   if [[ "${NEXO_ALLOW_MISSING_ZIG:-0}" == "1" ]]; then
     echo "run_trust_core_checks: zig not found in PATH, skipping zig build test (NEXO_ALLOW_MISSING_ZIG=1)"

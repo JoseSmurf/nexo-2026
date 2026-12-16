@@ -11,17 +11,12 @@ pub fn main(init: std.process.Init) !void {
     }
 
     if (std.mem.eql(u8, argv[1], "verify")) {
-        var require_chain = false;
-        var path_idx: usize = 2;
-        if (argv.len == 4 and std.mem.eql(u8, argv[2], "--require-chain")) {
-            require_chain = true;
-            path_idx = 3;
-        } else if (argv.len != 3) {
+        const args = parseVerifyArgs(argv[2..]) orelse {
             usage();
             std.process.exit(2);
-        }
-        const code = verifyFile(alloc, init.minimal.environ, argv[path_idx], require_chain) catch {
-            std.debug.print("io_error: failed to verify file: {s}\n", .{argv[path_idx]});
+        };
+        const code = verifyFile(alloc, init.minimal.environ, args) catch {
+            std.debug.print("io_error: failed to verify file: {s}\n", .{args.path});
             std.process.exit(4);
         };
         std.process.exit(code);
@@ -38,6 +33,12 @@ fn usage() void {
         \\USAGE:
         \\  nexo-audit verify <path/to/audit.jsonl>
         \\  nexo-audit verify --require-chain <path/to/audit.jsonl>
+        \\  nexo-audit verify --require-chain <path/to/audit.jsonl> \\
+        \\      --anchor <audit.jsonl.anchor.json> --root-key-hex <64 lowercase hex> \\
+        \\      [--witness <cosignature.json> --witness-key-hex <64 lowercase hex>]
+        \\
+        \\  Root and witness keys are trusted from outside the files, never
+        \\  read from the anchor or co-signature being checked.
         \\
         \\EXIT CODES:
         \\  0 ok
@@ -50,14 +51,70 @@ fn usage() void {
     , .{});
 }
 
+const VerifyArgs = struct {
+    path: []const u8,
+    require_chain: bool = false,
+    anchor_path: ?[]const u8 = null,
+    root_key_hex: ?[]const u8 = null,
+    witness_path: ?[]const u8 = null,
+    witness_key_hex: ?[]const u8 = null,
+};
+
+fn parseVerifyArgs(argv: []const []const u8) ?VerifyArgs {
+    var args = VerifyArgs{ .path = "" };
+    var have_path = false;
+    var i: usize = 0;
+    while (i < argv.len) : (i += 1) {
+        const arg = argv[i];
+        if (std.mem.eql(u8, arg, "--require-chain")) {
+            if (args.require_chain) return null;
+            args.require_chain = true;
+        } else if (std.mem.eql(u8, arg, "--anchor") or
+            std.mem.eql(u8, arg, "--root-key-hex") or
+            std.mem.eql(u8, arg, "--witness") or
+            std.mem.eql(u8, arg, "--witness-key-hex"))
+        {
+            i += 1;
+            if (i >= argv.len) return null;
+            const value = argv[i];
+            if (std.mem.eql(u8, arg, "--anchor")) {
+                if (args.anchor_path != null) return null;
+                args.anchor_path = value;
+            } else if (std.mem.eql(u8, arg, "--root-key-hex")) {
+                if (args.root_key_hex != null) return null;
+                args.root_key_hex = value;
+            } else if (std.mem.eql(u8, arg, "--witness")) {
+                if (args.witness_path != null) return null;
+                args.witness_path = value;
+            } else {
+                if (args.witness_key_hex != null) return null;
+                args.witness_key_hex = value;
+            }
+        } else if (std.mem.startsWith(u8, arg, "--")) {
+            return null;
+        } else {
+            if (have_path) return null;
+            have_path = true;
+            args.path = arg;
+        }
+    }
+    if (!have_path) return null;
+    // The anchor only proves authorship bound to this file's chain:
+    // without --require-chain it could be the tip of another file.
+    if (args.anchor_path != null and (!args.require_chain or args.root_key_hex == null)) return null;
+    if (args.anchor_path == null and args.root_key_hex != null) return null;
+    if (args.witness_path != null and (args.anchor_path == null or args.witness_key_hex == null)) return null;
+    if (args.witness_path == null and args.witness_key_hex != null) return null;
+    return args;
+}
+
 fn verifyFile(
     alloc: std.mem.Allocator,
     environ: std.process.Environ,
-    path: []const u8,
-    require_chain: bool,
+    args: VerifyArgs,
 ) !u8 {
     const options = verifyOptionsFromEnv(environ, alloc);
-    const content = try readFileAllocCompat(alloc, path, 1024 * 1024 * 32);
+    const content = try readFileAllocCompat(alloc, args.path, 1024 * 1024 * 32);
     defer alloc.free(content);
 
     var chain_state = verify_mod.RequireChainState{};
@@ -76,7 +133,7 @@ fn verifyFile(
         if (raw.len == 0) continue;
 
         total += 1;
-        const res = if (require_chain)
+        const res = if (args.require_chain)
             verify_mod.verifyLineWithOptionsRequireChain(alloc, raw, options, &chain_state)
         else
             verify_mod.verifyLineWithOptions(alloc, raw, options);
@@ -100,6 +157,42 @@ fn verifyFile(
     if (any_schema and any_tamper) return 5;
     if (any_tamper) return 3;
     if (any_schema) return 2;
+
+    if (args.anchor_path) |anchor_path| {
+        // Chain state holds the tip of the last record verified Ok;
+        // an empty file has no tip an anchor could bind to.
+        const tip = chain_state.prev_record_hash orelse {
+            std.debug.print("anchor: tampering (empty chain)\n", .{});
+            return 3;
+        };
+        const anchor_json = try readFileAllocCompat(alloc, anchor_path, 1024 * 1024);
+        defer alloc.free(anchor_json);
+        var witness_json: ?[]u8 = null;
+        defer if (witness_json) |w| alloc.free(w);
+        if (args.witness_path) |witness_path| {
+            witness_json = try readFileAllocCompat(alloc, witness_path, 1024 * 1024);
+        }
+        const sidecar_result = verify_mod.anchor.verifySidecars(
+            alloc,
+            anchor_json,
+            args.root_key_hex.?,
+            tip,
+            @intCast(total),
+            witness_json,
+            args.witness_key_hex,
+        );
+        switch (sidecar_result) {
+            .Ok => std.debug.print("anchor: ok witness={any}\n", .{args.witness_path != null}),
+            .SchemaInvalid => {
+                std.debug.print("anchor: schema_invalid\n", .{});
+                return 2;
+            },
+            .Tampering => {
+                std.debug.print("anchor: tampering\n", .{});
+                return 3;
+            },
+        }
+    }
     return 0;
 }
 

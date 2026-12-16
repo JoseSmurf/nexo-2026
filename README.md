@@ -581,6 +581,15 @@ What it validates:
 - Recomputed hash equals stored `audit_hash`.
 - `final_decision` is consistent with trace semantics.
 - If `trace_bytes` exists, verifier recomputes both structured-trace hash and trace-bytes hash and requires equivalence (rejects mismatch).
+- With `--anchor <sidecar> --root-key-hex <hex>` (requires
+  `--require-chain`): the signed chain-tip anchor, its key-rotation
+  chain from the expected root key, and the tip/count binding to this
+  file, with strict Ed25519 verification. The root key is trusted from
+  outside the file, never read from the anchor itself.
+- With `--witness <cosignature> --witness-key-hex <hex>`: the witness
+  co-signature bound to that anchor, against the expected witness key
+  from outside the file. Witness memory is not read: memory is local
+  state, not proof.
 
 Legacy behavior:
 - `sha3-256` is rejected by default.
@@ -716,8 +725,8 @@ Use `.env.example` provider sections as the canonical reference for required var
 - Version: 1.6.1
 - Rust tests: 470
 - Julia tests: 218
-- Zig tests: 21
-- Total tests: 709
+- Zig tests: 34
+- Total tests: 722
 - The version above lives in `Cargo.toml` and the test counters are
   measured (`cargo test --all-features -- --list`, every Julia testset in
   `julia/test/runtests.jl`, `zig test src/verify.zig` in `tools/zig`);
