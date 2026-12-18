@@ -276,4 +276,18 @@ grep -Fq "nenhuma decisão da corte foi relatada" "$TOLL_DOC" || { echo "Toll do
 grep -Fq "https://riag.ri.gov/press-releases/attorney-general-neronha-bipartisan-coalition-sue-ai-companies-seeking-independent" "$TOLL_DOC" || { echo "Toll doc missing primary source URL"; exit 1; }
 echo "Witness-without-a-toll consistency check passed."
 
+# Living map of the remaining 35% must not rot into inflation: README
+# links it, the map keeps the two columns unsummed, the declared zero,
+# and the 5 + 10 + 10 + 10 split with proof criteria per part.
+MAP_DOC="$ROOT_DIR/docs/NEXO_MAPA_35_FINAL.md"
+[[ -f "$MAP_DOC" ]] || { echo "Missing doc: $MAP_DOC"; exit 1; }
+grep -Fq "docs/NEXO_MAPA_35_FINAL.md" "$README_PATH" || { echo "README.md does not point at docs/NEXO_MAPA_35_FINAL.md"; exit 1; }
+grep -Fq "0 testemunhas independentes reais" "$MAP_DOC" || { echo "Map doc missing declared zero of independent witnesses"; exit 1; }
+grep -Fq "Duas colunas, nunca somadas" "$MAP_DOC" || { echo "Map doc missing two-columns-never-summed rule"; exit 1; }
+grep -Fq "5 + 10 + 10 + 10" "$MAP_DOC" || { echo "Map doc missing 5 + 10 + 10 + 10 split"; exit 1; }
+for part in "Parte 1 — 5%" "Parte 2 — 10%" "Parte 3 — 10%" "Parte 4 — 10%"; do
+  grep -Fq "$part" "$MAP_DOC" || { echo "Map doc missing $part"; exit 1; }
+done
+echo "Living-map 35% consistency check passed."
+
 echo "README consistency check passed."

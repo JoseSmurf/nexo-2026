@@ -49,6 +49,7 @@ If you are reviewing NEXO, start with this evidence pack (reading map + contract
 - `docs/NEXO_AUDITORIA_OFFLINE.md` (one-command offline audit for a stranger: reproducible Zig verifier build, samples, appendix of numbers each with the command that reproduces it; independent witnesses today: 0)
 - `docs/NEXO_RECIBO_DE_RUA.md` (street receipt / REI: local hash of a file the worker already holds, publishable pseudonym receipt, anchored date, third-party verification without exposing content; proves existence and integrity, not injustice)
 - `docs/NEXO_TESTEMUNHA_SEM_PEDAGIO.md` (witness without a toll booth: court-approved monitor as permission gate vs open verification, verifier-chosen quorum and receipt in the person's hand; primary-source signal of 2026-12-16, allegations with no court decision reported; independent witnesses today: 0)
+- `docs/NEXO_MAPA_35_FINAL.md` (living map of the remaining 35%: 5 first real crossing, 10 independent witness/quorum/third implementer/pilot, 10 external audit/long operation/post-quantum rehearsal/verifiable accounting, 10 street depending on the road; two columns never summed, code 65%, independent witnesses today: 0)
 - `docs/NEXO_TEST_MATRIX.md`
 - `docs/NEXO_THREAT_TO_TEST_MAP_V1.md` (threat -> control -> reproducible check map)
 - `docs/NEXO_EXPERIMENTAL_PROMOTION_GATE_V1.md` (guardrail for experimental track promotion)
