@@ -240,4 +240,28 @@ if [[ "$readme_total" != "$actual_total" ]]; then
   exit 1
 fi
 
+# Offline-audit appendix counters are copies of the README counters
+# (single home: measured above); drift between appendix and README
+# is red, so headline numbers cannot rot in the appendix alone.
+AUDIT_APPENDIX="$ROOT_DIR/docs/NEXO_AUDITORIA_OFFLINE.md"
+STREET_RECEIPT_DOC="$ROOT_DIR/docs/NEXO_RECIBO_DE_RUA.md"
+for doc in "$AUDIT_APPENDIX" "$STREET_RECEIPT_DOC"; do
+  [[ -f "$doc" ]] || { echo "Missing doc: $doc"; exit 1; }
+done
+for pair in "Rust tests:$readme_rust" "Julia tests:$readme_julia" "Zig tests:$readme_zig" "Total tests:$readme_total"; do
+  label="${pair%%:*}"
+  expected="${pair##*:}"
+  appendix_value="$(sed -n "s/^- $label: \\([0-9][0-9]*\\)$/\\1/p" "$AUDIT_APPENDIX" | head -n1)"
+  if [[ "$appendix_value" != "$expected" ]]; then
+    echo "Appendix counter drift: $label appendix=$appendix_value README=$expected"
+    exit 1
+  fi
+done
+# Street receipt contract must not rot: schema id in guide and script,
+# and both one-command scripts present.
+grep -Fq "nexo_street_receipt_v1" "$STREET_RECEIPT_DOC" || { echo "Street receipt doc missing nexo_street_receipt_v1"; exit 1; }
+grep -Fq "nexo_street_receipt_v1" "$ROOT_DIR/scripts/street_receipt.sh" || { echo "scripts/street_receipt.sh missing nexo_street_receipt_v1"; exit 1; }
+[[ -f "$ROOT_DIR/scripts/audit_offline.sh" ]] || { echo "scripts/audit_offline.sh missing"; exit 1; }
+echo "Offline audit appendix + street receipt consistency check passed."
+
 echo "README consistency check passed."

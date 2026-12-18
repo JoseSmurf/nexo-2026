@@ -39,3 +39,6 @@ tools/zig/zig-out/
 # cargo-fuzz build output and crash artifacts (corpus seeds are kept)
 fuzz/target/
 fuzz/artifacts/
+
+# One-command offline audit output (report + built verifier)
+audit-out/

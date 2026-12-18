@@ -31,6 +31,8 @@ If you are reviewing NEXO, start with this evidence pack (reading map + contract
 - `docs/NEXO_ARCHITECTURE_EVIDENCE.md`
 - `docs/NEXO_THREAT_MODEL.md` (named adversaries, trust hypotheses, invariants, verification/quorum policy, falsification criteria; first page: 0 independent witnesses in production today)
 - `docs/NEXO_REPRODUCIBILITY_REPORT.md`
+- `docs/NEXO_AUDITORIA_OFFLINE.md` (one-command offline audit for a stranger: reproducible Zig verifier build, samples, appendix of numbers each with the command that reproduces it; independent witnesses today: 0)
+- `docs/NEXO_RECIBO_DE_RUA.md` (street receipt / REI: local hash of a file the worker already holds, publishable pseudonym receipt, anchored date, third-party verification without exposing content; proves existence and integrity, not injustice)
 - `docs/NEXO_TEST_MATRIX.md`
 - `docs/NEXO_THREAT_TO_TEST_MAP_V1.md` (threat -> control -> reproducible check map)
 - `docs/NEXO_EXPERIMENTAL_PROMOTION_GATE_V1.md` (guardrail for experimental track promotion)
