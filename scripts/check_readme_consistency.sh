@@ -290,4 +290,18 @@ for part in "Parte 1 — 5%" "Parte 2 — 10%" "Parte 3 — 10%" "Parte 4 — 10
 done
 echo "Living-map 35% consistency check passed."
 
+# Verifiable-accounting page must not rot into overclaim: README links
+# it, the page keeps the declared zero, the schema id shared with the
+# script, and the completeness/legal non-claims. A close that claims
+# to replace the law is red here, not in review.
+ACCOUNTING_DOC="$ROOT_DIR/docs/NEXO_CONTABILIDADE_VERIFICAVEL.md"
+[[ -f "$ACCOUNTING_DOC" ]] || { echo "Missing doc: $ACCOUNTING_DOC"; exit 1; }
+grep -Fq "docs/NEXO_CONTABILIDADE_VERIFICAVEL.md" "$README_PATH" || { echo "README.md does not point at docs/NEXO_CONTABILIDADE_VERIFICAVEL.md"; exit 1; }
+grep -Fq "0 testemunhas independentes reais" "$ACCOUNTING_DOC" || { echo "Accounting doc missing declared zero of independent witnesses"; exit 1; }
+grep -Fq "nexo_accounting_close_v1" "$ACCOUNTING_DOC" || { echo "Accounting doc missing nexo_accounting_close_v1"; exit 1; }
+grep -Fq "nexo_accounting_close_v1" "$ROOT_DIR/scripts/accounting_close.sh" || { echo "scripts/accounting_close.sh missing nexo_accounting_close_v1"; exit 1; }
+grep -Fq "Completude" "$ACCOUNTING_DOC" || { echo "Accounting doc missing completeness non-claim"; exit 1; }
+grep -Fq "não substitui lei" "$ACCOUNTING_DOC" || { echo "Accounting doc missing does-not-replace-the-law limit"; exit 1; }
+echo "Verifiable-accounting consistency check passed."
+
 echo "README consistency check passed."
