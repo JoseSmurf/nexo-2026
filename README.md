@@ -1,5 +1,20 @@
 # NEXO 2026
 
+> Conta bloqueada, corrida cancelada, crédito negado — decisão sem
+> explicação e sem recibo para contestar.
+>
+> Blocked account, cancelled ride, denied credit — a decision with
+> no explanation and no receipt to contest it with.
+
+NEXO turns a decision into proof anyone can verify alone, without
+trusting whoever decided: a receipt in the hand of the person hit
+by the decision ([street receipt](docs/NEXO_RECIBO_DE_RUA.md)), a
+witness quorum chosen by whoever verifies, and open verification
+with no toll booth
+([testemunha sem pedágio](docs/NEXO_TESTEMUNHA_SEM_PEDAGIO.md)).
+Independent witnesses in production today: **0** — mechanism is
+proved, social independence is not claimed.
+
 NEXO is a local-first, verifiable, and resilient system for security-critical financial workflows.
 Rust remains the deterministic trust core: it validates signed input fail-closed, executes explicit rules, and emits reproducible audit artifacts.
 
@@ -33,6 +48,7 @@ If you are reviewing NEXO, start with this evidence pack (reading map + contract
 - `docs/NEXO_REPRODUCIBILITY_REPORT.md`
 - `docs/NEXO_AUDITORIA_OFFLINE.md` (one-command offline audit for a stranger: reproducible Zig verifier build, samples, appendix of numbers each with the command that reproduces it; independent witnesses today: 0)
 - `docs/NEXO_RECIBO_DE_RUA.md` (street receipt / REI: local hash of a file the worker already holds, publishable pseudonym receipt, anchored date, third-party verification without exposing content; proves existence and integrity, not injustice)
+- `docs/NEXO_TESTEMUNHA_SEM_PEDAGIO.md` (witness without a toll booth: court-approved monitor as permission gate vs open verification, verifier-chosen quorum and receipt in the person's hand; primary-source signal of 2026-12-16, allegations with no court decision reported; independent witnesses today: 0)
 - `docs/NEXO_TEST_MATRIX.md`
 - `docs/NEXO_THREAT_TO_TEST_MAP_V1.md` (threat -> control -> reproducible check map)
 - `docs/NEXO_EXPERIMENTAL_PROMOTION_GATE_V1.md` (guardrail for experimental track promotion)

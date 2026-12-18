@@ -264,4 +264,16 @@ grep -Fq "nexo_street_receipt_v1" "$ROOT_DIR/scripts/street_receipt.sh" || { ech
 [[ -f "$ROOT_DIR/scripts/audit_offline.sh" ]] || { echo "scripts/audit_offline.sh missing"; exit 1; }
 echo "Offline audit appendix + street receipt consistency check passed."
 
+# Witness-without-a-toll page must not rot: README cover links it, the
+# page keeps the zero declared, names allegations as allegations with
+# no court decision reported, and carries its primary source. A cover
+# that inflates social independence is red here, not in review.
+TOLL_DOC="$ROOT_DIR/docs/NEXO_TESTEMUNHA_SEM_PEDAGIO.md"
+[[ -f "$TOLL_DOC" ]] || { echo "Missing doc: $TOLL_DOC"; exit 1; }
+grep -Fq "docs/NEXO_TESTEMUNHA_SEM_PEDAGIO.md" "$README_PATH" || { echo "README.md does not point at docs/NEXO_TESTEMUNHA_SEM_PEDAGIO.md"; exit 1; }
+grep -Fq "0 testemunhas independentes reais" "$TOLL_DOC" || { echo "Toll doc missing declared zero of independent witnesses"; exit 1; }
+grep -Fq "nenhuma decisão da corte foi relatada" "$TOLL_DOC" || { echo "Toll doc missing allegations/no-decision limit"; exit 1; }
+grep -Fq "https://riag.ri.gov/press-releases/attorney-general-neronha-bipartisan-coalition-sue-ai-companies-seeking-independent" "$TOLL_DOC" || { echo "Toll doc missing primary source URL"; exit 1; }
+echo "Witness-without-a-toll consistency check passed."
+
 echo "README consistency check passed."
