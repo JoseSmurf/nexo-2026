@@ -57,6 +57,17 @@ This pack is intentionally scoped to local, inspectable evidence. It does not cl
     last state it accepted, only with a consistency proof from that
     state; rewritten or forked history is refused.
   - One witness is one independent memory, not consensus or a quorum.
+  - Quorum is verifier data (`audit::witness_policy`, in the light
+    core): a validated policy (`nexo_witness_policy_v1`) names the
+    anchor root, accepted witness keys, threshold `k` of `n`,
+    freshness window, future skew and acceptable algorithms; stale,
+    future-dated, duplicate and out-of-policy co-signatures refuse
+    by name in Rust and Zig. Portable equivocation evidence
+    (`nexo_witness_equivocation_v1`) and a stranger-operable monitor
+    (`nexo_witness_monitor_state_v1`, bound to the policy
+    fingerprint) refusing rollback and same-height conflict are
+    implemented and tested offline. With 0 independent witnesses in
+    production today this is proved mechanism, not social proof.
   - Production wiring is the separate `nexo-witness` binary (own key
     via `NEXO_WITNESS_SIGNING_KEY_HEX`/`_FILE`, anchor root via
     `NEXO_WITNESS_ANCHOR_ROOT_PUBLIC_KEY_HEX`), meant to run under a
@@ -538,7 +549,9 @@ The published, versioned contract for the audit artifact and its signed
 chain-tip anchor is [docs/NEXO_ARTIFACT_FORMAT_V1.md](docs/NEXO_ARTIFACT_FORMAT_V1.md)
 (`audit_record_v2`, `trace_v4`, `nexo_audit_chain_anchor_v1`,
 `nexo_audit_chain_anchor_rotation_v1`,
-`nexo_anchor_witness_cosignature_v1`, `nexo_anchor_witness_memory_v1`).
+`nexo_anchor_witness_cosignature_v1`, `nexo_anchor_witness_memory_v1`,
+`nexo_witness_policy_v1`, `nexo_witness_equivocation_v1`,
+`nexo_witness_monitor_state_v1`).
 Rust and Zig
 implement that document; if code and document disagree, it is a defect.
 
@@ -609,6 +622,11 @@ What it validates:
   co-signature bound to that anchor, against the expected witness key
   from outside the file. Witness memory is not read: memory is local
   state, not proof.
+- `verify-policy` / `verify-monitor` / `verify-equivocation`
+  subcommands: quorum and freshness under the verifier's own policy
+  file, monitor observation against remembered state bound to that
+  policy, and portable equivocation evidence — all offline, policy
+  chosen by whoever verifies.
 
 Legacy behavior:
 - `sha3-256` is rejected by default.
@@ -742,10 +760,10 @@ Use `.env.example` provider sections as the canonical reference for required var
   - `GET /security/status` (admin-gated)
 - Rule profiles include 9 jurisdictions/currencies/regulators.
 - Version: 1.6.1
-- Rust tests: 480
+- Rust tests: 486
 - Julia tests: 218
-- Zig tests: 37
-- Total tests: 735
+- Zig tests: 40
+- Total tests: 744
 - The version above lives in `Cargo.toml` and the test counters are
   measured (`cargo test --all-features -- --list`, every Julia testset in
   `julia/test/runtests.jl`, `zig test src/verify.zig` in `tools/zig`);

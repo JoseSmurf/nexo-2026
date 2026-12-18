@@ -35,6 +35,9 @@ full replay of the original request.
 | `<audit>.jsonl.anchor.json` | One JSON object: the signed chain-tip anchor sidecar | `nexo_audit_chain_anchor_v1` in its `schema` field |
 | witness co-signature (sidecar, operator-chosen name) | One JSON object: an independent witness co-signing the anchor with memory of the last state it accepted | `nexo_anchor_witness_cosignature_v1` in its `schema` field |
 | witness memory (witness-local file) | One JSON object: the last state the witness co-signed | `nexo_anchor_witness_memory_v1` in its `schema` field |
+| witness policy (verifier-local file) | One JSON object: the verifier's own quorum/freshness/algorithm policy | `nexo_witness_policy_v1` in its `schema` field |
+| equivocation evidence (portable file) | One JSON object: two incompatible co-signatures under one witness key | `nexo_witness_equivocation_v1` in its `schema` field |
+| monitor state (monitor-local file) | One JSON object: the highest state a monitor accepted under one policy | `nexo_witness_monitor_state_v1` in its `schema` field |
 
 Blank lines in the JSONL file are skipped by both verifiers. The Rust
 writer terminates the file with a trailing newline.
@@ -373,7 +376,8 @@ anchor when the presenter proves consistency from that remembered
 state. One witness is one independent memory — not consensus, not a
 quorum, not global truth. A client that wants k-of-n collects
 co-signatures from n witnesses and decides its own k; the format
-records each co-signature separately and imposes no quorum.
+records each co-signature separately; quorum is verifier policy
+(next section), never an operator-imposed constant in the format.
 
 The consistency proof is the extension itself: the records after the
 remembered tip, in order, ending at the anchored tip. The witness
@@ -475,6 +479,83 @@ verifies co-signatures offline (`--witness` with
 from outside the file; it deliberately does not read witness memory,
 because memory is local state of whoever co-signs, not proof.
 
+### Witness verification policy, equivocation evidence, monitor
+
+Quorum is verifier data. A policy (`nexo_witness_policy_v1`) is one
+JSON object chosen by whoever verifies — the operator may propose
+one, the auditor's policy decides. Fields, all required, no unknown
+fields: `schema`, `anchor_root_public_key_hex` (lowercase hex 64),
+`threshold` (quorum `k`), `witnesses` (1 to 64 objects with `name`
+— the verifier's local label, non-empty, at most 128 bytes, no
+control characters — `public_key_hex` and derived `key_id`),
+`max_cosignature_age_ms` (positive), `max_future_skew_ms` (not above
+the max age), `accepted_algorithm_ids` (non-empty, no repeats, each
+a taught algorithm: `ed25519` today) and
+`allow_legacy_cosignatures` (boolean). A policy is invalid — and
+both verifiers refuse it — when the threshold is 0 or above the
+witness count, a name or key repeats, a `key_id` drifts from its
+derivation, or the anchor root is listed as its own witness:
+independence in costume is a schema error, not a quorum of one.
+The policy fingerprint is BLAKE3 over length-prefixed fields under
+domain `nexo_witness_policy_v1:fingerprint`, witnesses sorted by
+`key_id` and algorithms sorted, so file order is presentation, not
+policy.
+
+Quorum verification under a policy, at a verifier-supplied
+`now_utc_ms`, refuses by name: anchor under a different root or with
+an algorithm the policy does not accept; legacy co-signature when
+the policy refuses legacy; witness key outside the policy; the same
+witness presented twice (duplicates never count); co-signature
+predating its anchor; stale co-signature
+(`now - witnessed_at > max_cosignature_age_ms`); future-dated
+co-signature beyond `max_future_skew_ms`; and fewer distinct valid
+witnesses than `threshold`. Extra valid co-signatures beyond the
+threshold are counted, not refused. Freshness proves the witness
+saw that tip then, under its clock hypothesis; it never proves no
+newer tip exists.
+
+Equivocation evidence (`nexo_witness_equivocation_v1`) is one JSON
+object: `schema`, `witness_public_key_hex`, `witness_key_id`, and
+`first`/`second` co-signatures in canonical order (effective
+height, tip, signature). Two co-signatures conflict when they name
+different tips at the same effective height (absolute height when
+present, else retained count), or when one's claimed previous tip
+contradicts the tip the other co-signed at that height. Evidence
+verifies under a policy when the witness is named by that policy,
+both signatures verify strictly on their own, and the pair actually
+conflicts; freshness is not required, because old evidence of
+misbehavior stays evidence. Valid evidence proves the witness key
+signed incompatible histories; it does not prove which history, if
+either, is honest. Pairs that do not conflict cannot be minted as
+evidence.
+
+A monitor is stranger-operable state, not a service: it holds only
+a policy and the highest state it accepted
+(`nexo_witness_monitor_state_v1`: `schema`, `policy_fingerprint`,
+`anchor_root_public_key_hex`, `last_tip_record_hash`,
+`last_record_count`, optional `last_absolute_height`,
+`last_observed_at_utc_ms`, `quorum_witness_key_ids`). Observation
+verifies quorum and freshness first — an invalid proof never moves
+the monitor — then refuses observation time moving backwards,
+rollback below the accepted height, and a conflicting tip at the
+accepted height, naming equivocation-evidence collection as the
+next step. State bound to a different policy fingerprint refuses
+adoption. Monitor memory is local state, not proof, and a monitor
+cannot prove descent between distant tips without the records:
+descent is what the witnesses' co-signatures attest. With 0
+independent witnesses in production today, all of this is proved
+mechanism, not social independence; that number changes only when
+a named independent operator runs a witness under its own custody.
+
+Both verifiers implement this section offline: Rust
+`audit::witness_policy`, Zig `verifyWitnessPolicy`,
+`verifyEquivocationEvidence` and `verifyMonitorObservation`, with
+CLI forms `verify-policy`, `verify-monitor` and
+`verify-equivocation` in the Zig verifier. Fixtures
+`fixtures/witness_policy.json`, `fixtures/witness_equivocation.json`
+and `fixtures/witness_monitor_state.json` pin the shapes with
+test-only keys.
+
 ## Canonical form, grammar, and the unknown (rule)
 
 A stranger must be able to implement a verifier from this document
@@ -488,6 +569,9 @@ audit-file      = *( record-line LF )
 record-line     = json-object            ; audit_record_v2 shape above
 anchor-file     = json-object            ; nexo_audit_chain_anchor_v1
 witness-file    = json-object            ; nexo_anchor_witness_cosignature_v1
+policy-file     = json-object            ; nexo_witness_policy_v1
+evidence-file   = json-object            ; nexo_witness_equivocation_v1
+monitor-file    = json-object            ; nexo_witness_monitor_state_v1
 checkpoint-file = "nexo_checkpoint_v1" LF
                   "tip_record_hash=" hex64 LF
                   "record_count=" uint LF
@@ -543,6 +627,7 @@ for one purpose can never verify for another.
 | `nexo_audit_chain_anchor_v1:key_id` | key_id derivation | — (hash) |
 | `nexo_audit_chain_anchor_rotation_v1` | rotation step | previous key |
 | `nexo_anchor_witness_cosignature_v1` | witness co-signature | witness key |
+| `nexo_witness_policy_v1:fingerprint` | policy fingerprint | — (hash) |
 
 The checkpoint adds no domain and no signature: it is a projection
 of the anchor, cross-checked field for field (below).
@@ -565,6 +650,13 @@ best-effort mode.
 | unknown JSON field outside the hash contract | ignore for verification; preserve exactly or refuse on rewrite |
 | unknown checkpoint line, duplicate or out of order | reject, schema error |
 | checkpoint field disagreeing with its anchor | reject, tampering |
+| policy threshold 0 or above witness count, duplicate witness name/key, root listed as witness | reject, schema error |
+| witness key outside the verifier policy, or same witness presented twice | reject, tampering |
+| co-signature stale, future-dated beyond skew, or predating its anchor | reject, tampering |
+| legacy co-signature under a policy that refuses legacy | reject, tampering |
+| equivocation evidence whose pair does not conflict, or witness outside policy | reject, tampering |
+| monitor state bound to a different policy fingerprint | reject, tampering |
+| observed height below accepted height, or conflicting tip at accepted height | reject, tampering (rollback / conflict) |
 
 ### Exportable checkpoint (`nexo_checkpoint_v1`)
 

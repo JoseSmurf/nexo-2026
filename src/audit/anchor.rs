@@ -106,7 +106,7 @@ pub struct AnchorKeyRotation {
     pub signature_hex: String,
 }
 
-pub(crate) fn to_hex(bytes: &[u8]) -> String {
+pub fn to_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 

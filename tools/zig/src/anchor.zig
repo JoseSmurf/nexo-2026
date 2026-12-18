@@ -27,6 +27,9 @@ const schema = @import("schema.zig");
 pub const ANCHOR_SCHEMA = "nexo_audit_chain_anchor_v1";
 pub const ROTATION_SCHEMA = "nexo_audit_chain_anchor_rotation_v1";
 pub const WITNESS_COSIGNATURE_SCHEMA = "nexo_anchor_witness_cosignature_v1";
+pub const WITNESS_POLICY_SCHEMA = "nexo_witness_policy_v1";
+pub const WITNESS_EQUIVOCATION_SCHEMA = "nexo_witness_equivocation_v1";
+pub const WITNESS_MONITOR_STATE_SCHEMA = "nexo_witness_monitor_state_v1";
 
 const MAX_ROTATIONS = 64;
 const Ed25519 = std.crypto.sign.Ed25519;
@@ -38,7 +41,6 @@ const AnchorFields = struct {
     public_key_hex: []const u8,
     signature_hex: []const u8,
 };
-
 
 fn parseHexLowerExact(comptime N: usize, s: []const u8) ?[N]u8 {
     if (s.len != N * 2) return null;
@@ -358,6 +360,24 @@ fn verifyWitnessObject(
     witness_key_hex: []const u8,
     anchor: AnchorFields,
 ) schema.VerifyResult {
+    return verifyWitnessObjectInner(obj, witness_key_hex, anchor);
+}
+
+/// Signature and internal shape only, without an anchor to bind to:
+/// what portable equivocation evidence needs to attribute each
+/// conflicting statement to the witness key on its own.
+fn verifyWitnessSignatureObject(
+    obj: std.json.ObjectMap,
+    witness_key_hex: []const u8,
+) schema.VerifyResult {
+    return verifyWitnessObjectInner(obj, witness_key_hex, null);
+}
+
+fn verifyWitnessObjectInner(
+    obj: std.json.ObjectMap,
+    witness_key_hex: []const u8,
+    anchor: ?AnchorFields,
+) schema.VerifyResult {
     const cosig_schema = reqString(obj, "schema") orelse return .SchemaInvalid;
     if (!std.mem.eql(u8, cosig_schema, WITNESS_COSIGNATURE_SCHEMA)) return .SchemaInvalid;
     const tip = reqString(obj, "tip_record_hash") orelse return .SchemaInvalid;
@@ -383,7 +403,10 @@ fn verifyWitnessObject(
     if (algorithm_id) |alg| {
         if (!std.mem.eql(u8, alg, "ed25519")) return .SchemaInvalid;
     }
-    if (absolute_height != anchor.absolute_height) return .Tampering;
+    if (anchor) |a| {
+        if (absolute_height != a.absolute_height) return .Tampering;
+    }
+    if (record_count == 0) return .Tampering;
     if (absolute_height != null and previous_height != null and previous_height.? > absolute_height.?) return .Tampering;
     const previous_tip = switch (optString(obj, "previous_tip_record_hash")) {
         .absent => null,
@@ -398,14 +421,25 @@ fn verifyWitnessObject(
     const witnessed_at = schema.getU64(obj, "witnessed_at_utc_ms") orelse return .SchemaInvalid;
     const signature_hex = reqString(obj, "signature_hex") orelse return .SchemaInvalid;
 
-    if (!std.mem.eql(u8, tip, anchor.tip_record_hash) or
-        record_count != anchor.record_count or
-        !std.mem.eql(u8, anchor_key_hex, anchor.public_key_hex) or
-        !std.mem.eql(u8, anchor_signature_hex, anchor.signature_hex))
-    {
-        return .Tampering;
+    if (anchor) |a| {
+        if (!std.mem.eql(u8, tip, a.tip_record_hash) or
+            record_count != a.record_count or
+            !std.mem.eql(u8, anchor_key_hex, a.public_key_hex) or
+            !std.mem.eql(u8, anchor_signature_hex, a.signature_hex))
+        {
+            return .Tampering;
+        }
     }
     if (previous_count > record_count) return .Tampering;
+    if (absolute_height != null and previous_height != null) {
+        if (previous_height.? == 0 and previous_tip != null) return .Tampering;
+        if (previous_height.? > 0 and previous_tip == null) return .Tampering;
+        if (previous_height.? == absolute_height.?) {
+            if (previous_tip) |prev_tip| {
+                if (!std.mem.eql(u8, prev_tip, tip)) return .Tampering;
+            } else return .Tampering;
+        }
+    }
     if (previous_count == 0 and previous_tip != null) return .Tampering;
     if (previous_count != 0 and previous_tip == null) return .Tampering;
     const height_grew = absolute_height != null and previous_height != null and previous_height.? < absolute_height.?;
@@ -764,9 +798,9 @@ pub fn verifyCheckpoint(
         else => return .SchemaInvalid,
     };
     const expected_keys = [_][]const u8{
-        "tip_record_hash",        "record_count",   "absolute_height",
-        "algorithm_id",           "anchored_at_utc_ms",
-        "anchor_public_key_hex",  "anchor_signature_hex",
+        "tip_record_hash",      "record_count",       "absolute_height",
+        "algorithm_id",         "anchored_at_utc_ms", "anchor_public_key_hex",
+        "anchor_signature_hex",
     };
     var seen = [_]bool{false} ** expected_keys.len;
     var cursor: usize = 0;
@@ -891,4 +925,555 @@ test "spec vectors v1 agree with zig verifier" {
             return error.SpecVectorMismatch;
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Verifier-chosen witness policy (nexo_witness_policy_v1), quorum and
+// freshness, portable equivocation evidence
+// (nexo_witness_equivocation_v1), and monitor observation against
+// remembered state (nexo_witness_monitor_state_v1). The policy is
+// verifier data, never the operator's gift; with 0 independent
+// witnesses in production today, quorum here is mechanism, not
+// social proof. Mirrors the published contract refusals.
+// ---------------------------------------------------------------------------
+
+const MAX_POLICY_WITNESSES = 64;
+
+const PolicyWitness = struct {
+    name: []const u8,
+    public_key_hex: []const u8,
+    key_id: []const u8,
+};
+
+const Policy = struct {
+    root_key_hex: []const u8,
+    threshold: u64,
+    max_cosignature_age_ms: u64,
+    max_future_skew_ms: u64,
+    allow_legacy: bool,
+    witnesses: [MAX_POLICY_WITNESSES]PolicyWitness = undefined,
+    witnesses_len: usize = 0,
+};
+
+fn exactKeys(obj: std.json.ObjectMap, expected: []const []const u8) bool {
+    if (obj.count() != expected.len) return false;
+    for (expected) |key| {
+        if (obj.get(key) == null) return false;
+    }
+    return true;
+}
+
+fn parsePolicyObject(obj: std.json.ObjectMap) ?Policy {
+    if (!exactKeys(obj, &.{
+        "schema",                 "anchor_root_public_key_hex",
+        "threshold",              "witnesses",
+        "max_cosignature_age_ms", "max_future_skew_ms",
+        "accepted_algorithm_ids", "allow_legacy_cosignatures",
+    })) return null;
+    const policy_schema = reqString(obj, "schema") orelse return null;
+    if (!std.mem.eql(u8, policy_schema, WITNESS_POLICY_SCHEMA)) return null;
+    const root_key_hex = reqString(obj, "anchor_root_public_key_hex") orelse return null;
+    if (parseHexLowerExact(32, root_key_hex) == null) return null;
+    const threshold = schema.getU64(obj, "threshold") orelse return null;
+    const max_age = schema.getU64(obj, "max_cosignature_age_ms") orelse return null;
+    const max_skew = schema.getU64(obj, "max_future_skew_ms") orelse return null;
+    if (max_age == 0 or max_skew > max_age) return null;
+    const allow_legacy = switch (obj.get("allow_legacy_cosignatures") orelse return null) {
+        .bool => |b| b,
+        else => return null,
+    };
+    const algorithms = switch (obj.get("accepted_algorithm_ids") orelse return null) {
+        .array => |a| a,
+        else => return null,
+    };
+    if (algorithms.items.len != 1) return null;
+    const algorithm = switch (algorithms.items[0]) {
+        .string => |s| s,
+        else => return null,
+    };
+    if (!std.mem.eql(u8, algorithm, "ed25519")) return null;
+    const witnesses = switch (obj.get("witnesses") orelse return null) {
+        .array => |a| a,
+        else => return null,
+    };
+    if (witnesses.items.len == 0 or witnesses.items.len > MAX_POLICY_WITNESSES) return null;
+    if (threshold == 0 or threshold > witnesses.items.len) return null;
+    var policy = Policy{
+        .root_key_hex = root_key_hex,
+        .threshold = threshold,
+        .max_cosignature_age_ms = max_age,
+        .max_future_skew_ms = max_skew,
+        .allow_legacy = allow_legacy,
+    };
+    for (witnesses.items) |item| {
+        const witness_obj = switch (item) {
+            .object => |o| o,
+            else => return null,
+        };
+        if (!exactKeys(witness_obj, &.{ "name", "public_key_hex", "key_id" })) return null;
+        const name = reqString(witness_obj, "name") orelse return null;
+        if (name.len == 0 or name.len > 128) return null;
+        for (name) |c| {
+            if (c < 0x20 or c == 0x7f) return null;
+        }
+        const public_key_hex = reqString(witness_obj, "public_key_hex") orelse return null;
+        const key_id = reqString(witness_obj, "key_id") orelse return null;
+        const key_bytes = parseHexLowerExact(32, public_key_hex) orelse return null;
+        if (std.mem.eql(u8, public_key_hex, root_key_hex)) return null;
+        if (!std.mem.eql(u8, key_id, &keyIdHex(key_bytes))) return null;
+        for (policy.witnesses[0..policy.witnesses_len]) |seen| {
+            if (std.mem.eql(u8, seen.name, name)) return null;
+            if (std.mem.eql(u8, seen.public_key_hex, public_key_hex)) return null;
+        }
+        policy.witnesses[policy.witnesses_len] = .{
+            .name = name,
+            .public_key_hex = public_key_hex,
+            .key_id = key_id,
+        };
+        policy.witnesses_len += 1;
+    }
+    return policy;
+}
+
+fn policyWitness(policy: *const Policy, public_key_hex: []const u8) ?PolicyWitness {
+    for (policy.witnesses[0..policy.witnesses_len]) |witness| {
+        if (std.mem.eql(u8, witness.public_key_hex, public_key_hex)) return witness;
+    }
+    return null;
+}
+
+fn policyFingerprintHex(policy: *const Policy) [64]u8 {
+    var order: [MAX_POLICY_WITNESSES]usize = undefined;
+    for (0..policy.witnesses_len) |i| order[i] = i;
+    // Bubble sort witness indices by key_id: canonical, order-free.
+    var i: usize = 0;
+    while (i < policy.witnesses_len) : (i += 1) {
+        var j: usize = 0;
+        while (j + 1 < policy.witnesses_len - i) : (j += 1) {
+            const a = policy.witnesses[order[j]].key_id;
+            const b = policy.witnesses[order[j + 1]].key_id;
+            if (std.mem.order(u8, a, b) == .gt) {
+                const tmp = order[j];
+                order[j] = order[j + 1];
+                order[j + 1] = tmp;
+            }
+        }
+    }
+    var hasher = std.crypto.hash.Blake3.init(.{});
+    const Field = struct {
+        fn add(h: *std.crypto.hash.Blake3, data: []const u8) void {
+            var len_buf: [4]u8 = undefined;
+            std.mem.writeInt(u32, &len_buf, @intCast(data.len), .little);
+            h.update(&len_buf);
+            h.update(data);
+        }
+        fn addU64(h: *std.crypto.hash.Blake3, value: u64) void {
+            var buf: [8]u8 = undefined;
+            std.mem.writeInt(u64, &buf, value, .little);
+            add(h, &buf);
+        }
+    };
+    Field.add(&hasher, WITNESS_POLICY_SCHEMA ++ ":fingerprint");
+    Field.add(&hasher, policy.root_key_hex);
+    Field.addU64(&hasher, policy.threshold);
+    for (order[0..policy.witnesses_len]) |index| {
+        const witness = policy.witnesses[index];
+        Field.add(&hasher, witness.name);
+        Field.add(&hasher, witness.public_key_hex);
+        Field.add(&hasher, witness.key_id);
+    }
+    Field.addU64(&hasher, policy.max_cosignature_age_ms);
+    Field.addU64(&hasher, policy.max_future_skew_ms);
+    Field.add(&hasher, "ed25519");
+    Field.add(&hasher, &[_]u8{if (policy.allow_legacy) 1 else 0});
+    var digest: [32]u8 = undefined;
+    hasher.final(&digest);
+    return toHexLower(32, digest);
+}
+
+fn policyAlgorithmOk(policy: *const Policy, algorithm_id: ?[]const u8) bool {
+    const alg = algorithm_id orelse return policy.allow_legacy;
+    return std.mem.eql(u8, alg, "ed25519");
+}
+
+fn policyFreshOk(policy: *const Policy, witnessed_at: u64, now_utc_ms: u64) bool {
+    if (witnessed_at > now_utc_ms +| policy.max_future_skew_ms) return false;
+    if (now_utc_ms -| witnessed_at > policy.max_cosignature_age_ms) return false;
+    return true;
+}
+
+/// Quorum under the verifier's policy: anchor under the policy root,
+/// distinct policy witnesses only, duplicates never count, freshness
+/// and algorithm gates fail closed, threshold must be met.
+pub fn verifyWitnessPolicy(
+    alloc: std.mem.Allocator,
+    policy_json: []const u8,
+    anchor_json: []const u8,
+    current_tip_record_hash: []const u8,
+    current_record_count: u64,
+    cosignature_jsons: []const []const u8,
+    now_utc_ms: u64,
+) schema.VerifyResult {
+    var policy_parsed = std.json.parseFromSlice(std.json.Value, alloc, policy_json, .{}) catch return .SchemaInvalid;
+    defer policy_parsed.deinit();
+    const policy_obj = switch (policy_parsed.value) {
+        .object => |o| o,
+        else => return .SchemaInvalid,
+    };
+    const policy = parsePolicyObject(policy_obj) orelse return .SchemaInvalid;
+    if (cosignature_jsons.len > MAX_POLICY_WITNESSES) return .SchemaInvalid;
+
+    var anchor_parsed = std.json.parseFromSlice(std.json.Value, alloc, anchor_json, .{}) catch return .SchemaInvalid;
+    defer anchor_parsed.deinit();
+    const anchor_obj = switch (anchor_parsed.value) {
+        .object => |o| o,
+        else => return .SchemaInvalid,
+    };
+    const anchor_algorithm = switch (optString(anchor_obj, "algorithm_id")) {
+        .absent => null,
+        .present => |s| s,
+        .invalid => return .SchemaInvalid,
+    };
+    if (!policyAlgorithmOk(&policy, anchor_algorithm)) return .Tampering;
+    const anchored_at = schema.getU64(anchor_obj, "anchored_at_utc_ms") orelse return .SchemaInvalid;
+    const anchor_check = verifyAnchorObject(anchor_obj, policy.root_key_hex, current_tip_record_hash, current_record_count);
+    if (anchor_check.result != .Ok) return anchor_check.result;
+    const anchor_fields = anchor_check.fields orelse return .SchemaInvalid;
+
+    var seen: [MAX_POLICY_WITNESSES][]const u8 = undefined;
+    var seen_len: usize = 0;
+    for (cosignature_jsons) |cosig_json| {
+        var cosig_parsed = std.json.parseFromSlice(std.json.Value, alloc, cosig_json, .{}) catch return .SchemaInvalid;
+        defer cosig_parsed.deinit();
+        const cosig_obj = switch (cosig_parsed.value) {
+            .object => |o| o,
+            else => return .SchemaInvalid,
+        };
+        const witness_key_hex = reqString(cosig_obj, "witness_public_key_hex") orelse return .SchemaInvalid;
+        if (policyWitness(&policy, witness_key_hex) == null) return .Tampering;
+        for (seen[0..seen_len]) |seen_key| {
+            if (std.mem.eql(u8, seen_key, witness_key_hex)) return .Tampering;
+        }
+        seen[seen_len] = witness_key_hex;
+        seen_len += 1;
+        const algorithm_id = switch (optString(cosig_obj, "algorithm_id")) {
+            .absent => null,
+            .present => |s| s,
+            .invalid => return .SchemaInvalid,
+        };
+        if (!policyAlgorithmOk(&policy, algorithm_id)) return .Tampering;
+        const witnessed_at = schema.getU64(cosig_obj, "witnessed_at_utc_ms") orelse return .SchemaInvalid;
+        if (witnessed_at < anchored_at) return .Tampering;
+        if (!policyFreshOk(&policy, witnessed_at, now_utc_ms)) return .Tampering;
+        const result = verifyWitnessObject(cosig_obj, witness_key_hex, anchor_fields);
+        if (result != .Ok) return result;
+    }
+    if (seen_len < policy.threshold) return .Tampering;
+    return .Ok;
+}
+
+const CosigView = struct {
+    height: u64,
+    tip: []const u8,
+    previous_height: u64,
+    previous_tip: ?[]const u8,
+};
+
+fn cosigView(obj: std.json.ObjectMap) ?CosigView {
+    const tip = reqString(obj, "tip_record_hash") orelse return null;
+    const record_count = schema.getU64(obj, "record_count") orelse return null;
+    const previous_count = schema.getU64(obj, "previous_record_count") orelse return null;
+    const absolute_height = switch (optU64(obj, "absolute_height")) {
+        .absent => null,
+        .present => |v| v,
+        .invalid => return null,
+    };
+    const previous_height = switch (optU64(obj, "previous_absolute_height")) {
+        .absent => null,
+        .present => |v| v,
+        .invalid => return null,
+    };
+    const previous_tip = switch (optString(obj, "previous_tip_record_hash")) {
+        .absent => null,
+        .present => |s| s,
+        .invalid => return null,
+    };
+    return .{
+        .height = absolute_height orelse record_count,
+        .tip = tip,
+        .previous_height = previous_height orelse previous_count,
+        .previous_tip = previous_tip,
+    };
+}
+
+fn cosigViewsConflict(first: CosigView, second: CosigView) bool {
+    if (first.height == second.height and !std.mem.eql(u8, first.tip, second.tip)) return true;
+    const contradicts = struct {
+        fn check(later: CosigView, earlier: CosigView) bool {
+            if (later.previous_height != earlier.height) return false;
+            if (later.previous_height == 0) return false;
+            const previous_tip = later.previous_tip orelse return true;
+            return !std.mem.eql(u8, previous_tip, earlier.tip);
+        }
+    }.check;
+    return contradicts(first, second) or contradicts(second, first);
+}
+
+/// Portable equivocation evidence under the verifier's policy: the
+/// witness must be named by the policy, both signatures verify
+/// strictly on their own, and the pair actually conflicts.
+/// Freshness is not required: old evidence stays evidence.
+pub fn verifyEquivocationEvidence(
+    alloc: std.mem.Allocator,
+    policy_json: []const u8,
+    evidence_json: []const u8,
+) schema.VerifyResult {
+    var policy_parsed = std.json.parseFromSlice(std.json.Value, alloc, policy_json, .{}) catch return .SchemaInvalid;
+    defer policy_parsed.deinit();
+    const policy_obj = switch (policy_parsed.value) {
+        .object => |o| o,
+        else => return .SchemaInvalid,
+    };
+    const policy = parsePolicyObject(policy_obj) orelse return .SchemaInvalid;
+
+    var evidence_parsed = std.json.parseFromSlice(std.json.Value, alloc, evidence_json, .{}) catch return .SchemaInvalid;
+    defer evidence_parsed.deinit();
+    const evidence_obj = switch (evidence_parsed.value) {
+        .object => |o| o,
+        else => return .SchemaInvalid,
+    };
+    if (!exactKeys(evidence_obj, &.{
+        "schema", "witness_public_key_hex", "witness_key_id", "first", "second",
+    })) return .SchemaInvalid;
+    const evidence_schema = reqString(evidence_obj, "schema") orelse return .SchemaInvalid;
+    if (!std.mem.eql(u8, evidence_schema, WITNESS_EQUIVOCATION_SCHEMA)) return .SchemaInvalid;
+    const witness_key_hex = reqString(evidence_obj, "witness_public_key_hex") orelse return .SchemaInvalid;
+    const witness_key_id = reqString(evidence_obj, "witness_key_id") orelse return .SchemaInvalid;
+    const witness = policyWitness(&policy, witness_key_hex) orelse return .Tampering;
+    if (!std.mem.eql(u8, witness_key_id, witness.key_id)) return .Tampering;
+
+    var views: [2]CosigView = undefined;
+    for ([_][]const u8{ "first", "second" }, 0..) |field, i| {
+        const cosig_obj = switch (evidence_obj.get(field) orelse return .SchemaInvalid) {
+            .object => |o| o,
+            else => return .SchemaInvalid,
+        };
+        const cosig_key_hex = reqString(cosig_obj, "witness_public_key_hex") orelse return .SchemaInvalid;
+        const cosig_key_id = reqString(cosig_obj, "witness_key_id") orelse return .SchemaInvalid;
+        if (!std.mem.eql(u8, cosig_key_hex, witness_key_hex)) return .Tampering;
+        if (!std.mem.eql(u8, cosig_key_id, witness_key_id)) return .Tampering;
+        const algorithm_id = switch (optString(cosig_obj, "algorithm_id")) {
+            .absent => null,
+            .present => |s| s,
+            .invalid => return .SchemaInvalid,
+        };
+        if (!policyAlgorithmOk(&policy, algorithm_id)) return .Tampering;
+        const result = verifyWitnessSignatureObject(cosig_obj, witness_key_hex);
+        if (result != .Ok) return result;
+        views[i] = cosigView(cosig_obj) orelse return .SchemaInvalid;
+    }
+    if (!cosigViewsConflict(views[0], views[1])) return .Tampering;
+    return .Ok;
+}
+
+/// Monitor observation: quorum and freshness first, then
+/// monotonicity against remembered state bound to this policy by
+/// fingerprint. Rollback and same-height conflict refuse.
+pub fn verifyMonitorObservation(
+    alloc: std.mem.Allocator,
+    policy_json: []const u8,
+    state_json: ?[]const u8,
+    anchor_json: []const u8,
+    current_tip_record_hash: []const u8,
+    current_record_count: u64,
+    cosignature_jsons: []const []const u8,
+    now_utc_ms: u64,
+) schema.VerifyResult {
+    const quorum_result = verifyWitnessPolicy(
+        alloc,
+        policy_json,
+        anchor_json,
+        current_tip_record_hash,
+        current_record_count,
+        cosignature_jsons,
+        now_utc_ms,
+    );
+    if (quorum_result != .Ok) return quorum_result;
+    const state_text = state_json orelse return .Ok;
+
+    var policy_parsed = std.json.parseFromSlice(std.json.Value, alloc, policy_json, .{}) catch return .SchemaInvalid;
+    defer policy_parsed.deinit();
+    const policy_obj = switch (policy_parsed.value) {
+        .object => |o| o,
+        else => return .SchemaInvalid,
+    };
+    const policy = parsePolicyObject(policy_obj) orelse return .SchemaInvalid;
+
+    var state_parsed = std.json.parseFromSlice(std.json.Value, alloc, state_text, .{}) catch return .SchemaInvalid;
+    defer state_parsed.deinit();
+    const state_obj = switch (state_parsed.value) {
+        .object => |o| o,
+        else => return .SchemaInvalid,
+    };
+    const state_schema = reqString(state_obj, "schema") orelse return .SchemaInvalid;
+    if (!std.mem.eql(u8, state_schema, WITNESS_MONITOR_STATE_SCHEMA)) return .SchemaInvalid;
+    const fingerprint = reqString(state_obj, "policy_fingerprint") orelse return .SchemaInvalid;
+    if (!std.mem.eql(u8, fingerprint, &policyFingerprintHex(&policy))) return .Tampering;
+    const state_root = reqString(state_obj, "anchor_root_public_key_hex") orelse return .SchemaInvalid;
+    if (!std.mem.eql(u8, state_root, policy.root_key_hex)) return .Tampering;
+    const last_tip = reqString(state_obj, "last_tip_record_hash") orelse return .SchemaInvalid;
+    if (!schema.isHexLowerN(last_tip, 64)) return .SchemaInvalid;
+    const last_count = schema.getU64(state_obj, "last_record_count") orelse return .SchemaInvalid;
+    if (last_count == 0) return .Tampering;
+    const last_height_opt = switch (optU64(state_obj, "last_absolute_height")) {
+        .absent => null,
+        .present => |v| v,
+        .invalid => return .SchemaInvalid,
+    };
+    if (last_height_opt) |last_height| {
+        if (last_height < last_count) return .Tampering;
+    }
+    const last_observed = schema.getU64(state_obj, "last_observed_at_utc_ms") orelse return .SchemaInvalid;
+    if (now_utc_ms < last_observed) return .Tampering;
+    const quorum_ids = switch (state_obj.get("quorum_witness_key_ids") orelse return .SchemaInvalid) {
+        .array => |a| a,
+        else => return .SchemaInvalid,
+    };
+    if (quorum_ids.items.len < policy.threshold) return .Tampering;
+    for (quorum_ids.items, 0..) |item, i| {
+        const key_id = switch (item) {
+            .string => |s| s,
+            else => return .SchemaInvalid,
+        };
+        var known = false;
+        for (policy.witnesses[0..policy.witnesses_len]) |witness| {
+            if (std.mem.eql(u8, witness.key_id, key_id)) known = true;
+        }
+        if (!known) return .Tampering;
+        for (quorum_ids.items[0..i]) |previous| {
+            const previous_id = switch (previous) {
+                .string => |s| s,
+                else => return .SchemaInvalid,
+            };
+            if (std.mem.eql(u8, previous_id, key_id)) return .Tampering;
+        }
+    }
+
+    var anchor_parsed = std.json.parseFromSlice(std.json.Value, alloc, anchor_json, .{}) catch return .SchemaInvalid;
+    defer anchor_parsed.deinit();
+    const anchor_obj = switch (anchor_parsed.value) {
+        .object => |o| o,
+        else => return .SchemaInvalid,
+    };
+    const anchor_height_opt = switch (optU64(anchor_obj, "absolute_height")) {
+        .absent => null,
+        .present => |v| v,
+        .invalid => return .SchemaInvalid,
+    };
+    const height = anchor_height_opt orelse current_record_count;
+    const last_height = last_height_opt orelse last_count;
+    if (height < last_height) return .Tampering;
+    if (height == last_height and !std.mem.eql(u8, current_tip_record_hash, last_tip)) return .Tampering;
+    return .Ok;
+}
+
+test "witness policy quorum and freshness verify and refuse stale duplicate threshold" {
+    const alloc = std.testing.allocator;
+    const policy_json = try readFixture(alloc, "../../fixtures/witness_policy.json");
+    defer alloc.free(policy_json);
+    const anchor_json = try readFixture(alloc, "../../fixtures/anchor_direct.json");
+    defer alloc.free(anchor_json);
+    const growth_json = try readFixture(alloc, "../../fixtures/witness_growth.json");
+    defer alloc.free(growth_json);
+    const now: u64 = 1771845408900;
+    try std.testing.expectEqual(
+        schema.VerifyResult.Ok,
+        verifyWitnessPolicy(alloc, policy_json, anchor_json, TEST_TIP, 2, &.{growth_json}, now),
+    );
+    // Stale under the policy freshness window.
+    try std.testing.expectEqual(
+        schema.VerifyResult.Tampering,
+        verifyWitnessPolicy(alloc, policy_json, anchor_json, TEST_TIP, 2, &.{growth_json}, now + 86_400_001),
+    );
+    // Future beyond skew.
+    try std.testing.expectEqual(
+        schema.VerifyResult.Tampering,
+        verifyWitnessPolicy(alloc, policy_json, anchor_json, TEST_TIP, 2, &.{growth_json}, now - 400_000),
+    );
+    // Duplicate presentation never counts twice.
+    try std.testing.expectEqual(
+        schema.VerifyResult.Tampering,
+        verifyWitnessPolicy(alloc, policy_json, anchor_json, TEST_TIP, 2, &.{ growth_json, growth_json }, now),
+    );
+    // Threshold above the presented distinct witnesses.
+    const strict_policy = try mutatedFixture(alloc, "../../fixtures/witness_policy.json", "\"threshold\": 1", "\"threshold\": 2");
+    defer alloc.free(strict_policy);
+    try std.testing.expectEqual(
+        schema.VerifyResult.SchemaInvalid,
+        verifyWitnessPolicy(alloc, strict_policy, anchor_json, TEST_TIP, 2, &.{growth_json}, now),
+    );
+    // Legacy co-signature refused when policy does not allow it:
+    // stripping algorithm_id is tampering under this policy.
+    const legacy_cosig = try mutatedFixture(alloc, "../../fixtures/witness_growth.json", "\"algorithm_id\": \"ed25519\",", "");
+    defer alloc.free(legacy_cosig);
+    try std.testing.expectEqual(
+        schema.VerifyResult.Tampering,
+        verifyWitnessPolicy(alloc, policy_json, anchor_json, TEST_TIP, 2, &.{legacy_cosig}, now),
+    );
+}
+
+test "equivocation evidence verifies under policy and refuses tamper" {
+    const alloc = std.testing.allocator;
+    const policy_json = try readFixture(alloc, "../../fixtures/witness_policy.json");
+    defer alloc.free(policy_json);
+    const evidence_json = try readFixture(alloc, "../../fixtures/witness_equivocation.json");
+    defer alloc.free(evidence_json);
+    try std.testing.expectEqual(
+        schema.VerifyResult.Ok,
+        verifyEquivocationEvidence(alloc, policy_json, evidence_json),
+    );
+    const tampered = try mutatedFixture(alloc, "../../fixtures/witness_equivocation.json", "\"witnessed_at_utc_ms\": 1771845407900", "\"witnessed_at_utc_ms\": 1771845407901");
+    defer alloc.free(tampered);
+    try std.testing.expectEqual(
+        schema.VerifyResult.Tampering,
+        verifyEquivocationEvidence(alloc, policy_json, tampered),
+    );
+    // A policy naming a different witness does not accept it.
+    const other_policy = try mutatedFixture(alloc, "../../fixtures/witness_policy.json", TEST_WITNESS_KEY_HEX, TEST_OTHER_KEY_HEX);
+    defer alloc.free(other_policy);
+    const result = verifyEquivocationEvidence(alloc, other_policy, evidence_json);
+    try std.testing.expect(result != .Ok);
+}
+
+test "monitor observation accepts state and refuses rollback and foreign policy" {
+    const alloc = std.testing.allocator;
+    const policy_json = try readFixture(alloc, "../../fixtures/witness_policy.json");
+    defer alloc.free(policy_json);
+    const state_json = try readFixture(alloc, "../../fixtures/witness_monitor_state.json");
+    defer alloc.free(state_json);
+    const anchor_json = try readFixture(alloc, "../../fixtures/anchor_direct.json");
+    defer alloc.free(anchor_json);
+    const growth_json = try readFixture(alloc, "../../fixtures/witness_growth.json");
+    defer alloc.free(growth_json);
+    const now: u64 = 1771845408900;
+    // Re-observing the accepted state is idempotent.
+    try std.testing.expectEqual(
+        schema.VerifyResult.Ok,
+        verifyMonitorObservation(alloc, policy_json, state_json, anchor_json, TEST_TIP, 2, &.{growth_json}, now),
+    );
+    // First observation without state also verifies.
+    try std.testing.expectEqual(
+        schema.VerifyResult.Ok,
+        verifyMonitorObservation(alloc, policy_json, null, anchor_json, TEST_TIP, 2, &.{growth_json}, now),
+    );
+    // State bound to another policy fingerprint refuses.
+    const foreign_state = try mutatedFixture(alloc, "../../fixtures/witness_monitor_state.json", "\"policy_fingerprint\": \"", "\"policy_fingerprint\": \"0");
+    defer alloc.free(foreign_state);
+    const result = verifyMonitorObservation(alloc, policy_json, foreign_state, anchor_json, TEST_TIP, 2, &.{growth_json}, now);
+    try std.testing.expect(result != .Ok);
+    // Observation time moving backwards refuses.
+    try std.testing.expectEqual(
+        schema.VerifyResult.Tampering,
+        verifyMonitorObservation(alloc, policy_json, state_json, anchor_json, TEST_TIP, 2, &.{growth_json}, now - 1),
+    );
 }

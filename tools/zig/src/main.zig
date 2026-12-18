@@ -10,6 +10,17 @@ pub fn main(init: std.process.Init) !void {
         std.process.exit(2);
     }
 
+    if (std.mem.eql(u8, argv[1], "verify-policy") or
+        std.mem.eql(u8, argv[1], "verify-monitor") or
+        std.mem.eql(u8, argv[1], "verify-equivocation"))
+    {
+        const code = verifyPolicyCommand(alloc, argv[1], argv[2..]) catch {
+            std.debug.print("io_error: failed to read policy command files\n", .{});
+            std.process.exit(4);
+        };
+        std.process.exit(code);
+    }
+
     if (std.mem.eql(u8, argv[1], "verify")) {
         const args = parseVerifyArgs(argv[2..]) orelse {
             usage();
@@ -222,4 +233,138 @@ fn readFileAllocCompat(alloc: std.mem.Allocator, path: []const u8, max_bytes: us
     defer io_instance.deinit();
     const io = io_instance.io();
     return std.Io.Dir.cwd().readFileAlloc(io, path, alloc, .limited(max_bytes));
+}
+
+const PolicyArgs = struct {
+    policy_path: ?[]const u8 = null,
+    state_path: ?[]const u8 = null,
+    anchor_path: ?[]const u8 = null,
+    tip: ?[]const u8 = null,
+    count: ?u64 = null,
+    now_utc_ms: ?u64 = null,
+    positional: [64][]const u8 = undefined,
+    positional_len: usize = 0,
+};
+
+fn parsePolicyArgs(argv: []const []const u8) ?PolicyArgs {
+    var args = PolicyArgs{};
+    var i: usize = 0;
+    while (i < argv.len) : (i += 1) {
+        const arg = argv[i];
+        if (std.mem.startsWith(u8, arg, "--")) {
+            i += 1;
+            if (i >= argv.len) return null;
+            const value = argv[i];
+            if (std.mem.eql(u8, arg, "--policy")) {
+                if (args.policy_path != null) return null;
+                args.policy_path = value;
+            } else if (std.mem.eql(u8, arg, "--state")) {
+                if (args.state_path != null) return null;
+                args.state_path = value;
+            } else if (std.mem.eql(u8, arg, "--anchor")) {
+                if (args.anchor_path != null) return null;
+                args.anchor_path = value;
+            } else if (std.mem.eql(u8, arg, "--tip")) {
+                if (args.tip != null) return null;
+                args.tip = value;
+            } else if (std.mem.eql(u8, arg, "--count")) {
+                if (args.count != null) return null;
+                args.count = std.fmt.parseInt(u64, value, 10) catch return null;
+            } else if (std.mem.eql(u8, arg, "--now-utc-ms")) {
+                if (args.now_utc_ms != null) return null;
+                args.now_utc_ms = std.fmt.parseInt(u64, value, 10) catch return null;
+            } else return null;
+        } else {
+            if (args.positional_len >= args.positional.len) return null;
+            args.positional[args.positional_len] = arg;
+            args.positional_len += 1;
+        }
+    }
+    if (args.policy_path == null) return null;
+    return args;
+}
+
+fn verifyPolicyCommand(
+    alloc: std.mem.Allocator,
+    command: []const u8,
+    argv: []const []const u8,
+) !u8 {
+    const args = parsePolicyArgs(argv) orelse {
+        usage();
+        return 2;
+    };
+    const policy_json = try readFileAllocCompat(alloc, args.policy_path.?, 1024 * 1024);
+    defer alloc.free(policy_json);
+    const anchor_mod = verify_mod.anchor;
+
+    if (std.mem.eql(u8, command, "verify-equivocation")) {
+        if (args.positional_len != 1 or args.state_path != null or args.anchor_path != null) {
+            usage();
+            return 2;
+        }
+        const evidence_json = try readFileAllocCompat(alloc, args.positional[0], 1024 * 1024);
+        defer alloc.free(evidence_json);
+        return switch (anchor_mod.verifyEquivocationEvidence(alloc, policy_json, evidence_json)) {
+            .Ok => blk: {
+                std.debug.print("equivocation: ok (evidence verifies under policy)\n", .{});
+                break :blk 0;
+            },
+            .SchemaInvalid => 2,
+            .Tampering => 3,
+        };
+    }
+
+    if (args.anchor_path == null or args.tip == null or args.count == null or
+        args.now_utc_ms == null or args.positional_len == 0)
+    {
+        usage();
+        return 2;
+    }
+    if (std.mem.eql(u8, command, "verify-policy") and args.state_path != null) {
+        usage();
+        return 2;
+    }
+    const anchor_json = try readFileAllocCompat(alloc, args.anchor_path.?, 1024 * 1024);
+    defer alloc.free(anchor_json);
+    var cosig_jsons: [64][]u8 = undefined;
+    var cosig_slices: [64][]const u8 = undefined;
+    for (args.positional[0..args.positional_len], 0..) |path, i| {
+        cosig_jsons[i] = try readFileAllocCompat(alloc, path, 1024 * 1024);
+        cosig_slices[i] = cosig_jsons[i];
+    }
+    defer for (cosig_jsons[0..args.positional_len]) |json| alloc.free(json);
+    var state_json: ?[]u8 = null;
+    defer if (state_json) |json| alloc.free(json);
+    if (args.state_path) |state_path| {
+        state_json = try readFileAllocCompat(alloc, state_path, 1024 * 1024);
+    }
+    const result = if (std.mem.eql(u8, command, "verify-monitor"))
+        anchor_mod.verifyMonitorObservation(
+            alloc,
+            policy_json,
+            state_json,
+            anchor_json,
+            args.tip.?,
+            args.count.?,
+            cosig_slices[0..args.positional_len],
+            args.now_utc_ms.?,
+        )
+    else
+        anchor_mod.verifyWitnessPolicy(
+            alloc,
+            policy_json,
+            anchor_json,
+            args.tip.?,
+            args.count.?,
+            cosig_slices[0..args.positional_len],
+            args.now_utc_ms.?,
+        );
+    return switch (result) {
+        .Ok => blk: {
+            std.debug.print("{s}: ok\n", .{command});
+            break :blk 0;
+        },
+        .SchemaInvalid => 2,
+        .Tampering => 3,
+    };
 }

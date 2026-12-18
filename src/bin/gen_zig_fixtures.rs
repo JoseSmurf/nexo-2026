@@ -2,11 +2,16 @@ use std::fs;
 use std::path::Path;
 
 use ed25519_dalek::SigningKey;
+use syntax_engine::audit::anchor::{key_id_for, to_hex};
 use syntax_engine::audit::anchor::{
     sign_chain_tip, sign_chain_tip_agile, sign_chain_tip_with_rotations_at_height,
     sign_key_rotation,
 };
+use syntax_engine::audit::record::compute_record_hash;
 use syntax_engine::audit::witness::AnchorWitness;
+use syntax_engine::audit::witness_policy::{
+    build_equivocation_evidence, WitnessIdentity, WitnessMonitor, WitnessPolicy,
+};
 use syntax_engine::audit_store::AuditRecord;
 use syntax_engine::{audit_hash_with_algo, AuditHashAlgo, Decision, FinalDecision, Severity};
 
@@ -146,12 +151,76 @@ fn write_anchor_fixtures(fixtures_dir: &Path) -> Result<(), Box<dyn std::error::
         format!("{}\n", serde_json::to_string_pretty(&growth)?),
     )?;
 
+    // Verifier policy fixture: threshold 1 of the fixture witness,
+    // freshness window wide enough for the fixture timestamps. The
+    // policy is verifier data; this file only pins the format.
+    let witness_verifying = SigningKey::from_bytes(&[21u8; 32]).verifying_key();
+    let policy = WitnessPolicy::new(
+        to_hex(root.verifying_key().as_bytes()),
+        1,
+        vec![WitnessIdentity {
+            name: "fixture-witness".to_string(),
+            public_key_hex: to_hex(witness_verifying.as_bytes()),
+            key_id: key_id_for(&witness_verifying),
+        }],
+        86_400_000,
+        300_000,
+        vec!["ed25519".to_string()],
+        false,
+    )?;
+    fs::write(
+        fixtures_dir.join("witness_policy.json"),
+        format!("{}\n", serde_json::to_string_pretty(&policy)?),
+    )?;
+
+    // Equivocation evidence fixture: the same fixture witness key
+    // co-signs a different history at the same height. Test-only
+    // misbehavior, minted so both verifiers can prove they surface it.
+    let mut forked = records.clone();
+    let mut prev: Option<String> = None;
+    for record in &mut forked {
+        record.request_id = format!("forked-{}", record.request_id);
+        record.prev_record_hash = prev.clone();
+        record.record_hash = None;
+        let hash = compute_record_hash(record);
+        record.record_hash = Some(hash.clone());
+        prev = Some(hash);
+    }
+    let forked_tip = forked[1]
+        .record_hash
+        .clone()
+        .ok_or("forked fixture tip has no record_hash")?;
+    let forked_anchor = sign_chain_tip_agile(&root, &forked_tip, 2, Some(2), anchored_at);
+    let mut forked_witness =
+        AnchorWitness::new(SigningKey::from_bytes(&[21u8; 32]), root.verifying_key());
+    let forked_cosig = forked_witness.cosign(&forked_anchor, &forked, anchored_at + 2_000)?;
+    let evidence = build_equivocation_evidence(growth.clone(), forked_cosig)?;
+    fs::write(
+        fixtures_dir.join("witness_equivocation.json"),
+        format!("{}\n", serde_json::to_string_pretty(&evidence)?),
+    )?;
+
+    // Monitor state fixture: the policy above after accepting the
+    // direct anchor under the growth co-signature.
+    let mut monitor = WitnessMonitor::new(policy);
+    monitor.observe(&direct, std::slice::from_ref(&growth), anchored_at + 2_000)?;
+    let monitor_state = monitor
+        .state()
+        .ok_or("monitor fixture state missing after observation")?;
+    fs::write(
+        fixtures_dir.join("witness_monitor_state.json"),
+        format!("{}\n", serde_json::to_string_pretty(monitor_state)?),
+    )?;
+
     for name in [
         "anchor_direct.json",
         "anchor_legacy.json",
         "anchor_rotated.json",
         "witness_genesis.json",
         "witness_growth.json",
+        "witness_policy.json",
+        "witness_equivocation.json",
+        "witness_monitor_state.json",
     ] {
         println!("generated fixtures/{name}");
     }

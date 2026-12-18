@@ -196,7 +196,21 @@ verifier**, never embedded as the operator's gift:
   prove no newer tip exists. Stale-proof presentation is a policy
   failure if the verifier sets no maximum age.
 - Equivocation handling: presenting two incompatible co-signed tips
-  must surface as conflict evidence, never as "pick the newer".
+  must surface as conflict evidence, never as "pick the newer". The
+  portable form is `nexo_witness_equivocation_v1`, verifiable under
+  the verifier's policy in Rust and Zig; pairs that do not conflict
+  cannot be minted as evidence.
+- Implemented mechanism (this front): the policy itself is a
+  validated artifact (`nexo_witness_policy_v1` — threshold, named
+  witness keys, freshness window, future skew, accepted algorithms,
+  legacy stance; root-as-own-witness and duplicate keys are schema
+  errors), quorum/freshness verification refuses stale, future,
+  duplicate and out-of-policy co-signatures by name in both
+  verifiers, and a stranger-operable monitor
+  (`nexo_witness_monitor_state_v1`, bound to the policy fingerprint)
+  refuses rollback and same-height conflict. None of this changes
+  the number on the first page: mechanism proved, independence not
+  yet social.
 
 ## Equivocation, Downgrade, And Migration
 
@@ -255,6 +269,10 @@ minimization before anchoring, not deletion after:
 - Witness refusal, by name, of rewritten, forked, retention-cut, or
   out-of-cadence histories presented for co-signature.
 - Unknown algorithm identifiers refuse fail-closed in both verifiers.
+- Verifier-policy quorum and freshness refuse duplicate, stale,
+  future-dated and out-of-policy co-signatures by name in both
+  verifiers; equivocation evidence and monitor rollback/conflict
+  refusal are likewise implemented and tested offline.
 - Absolute height, when present, survives retention trimming and is
   co-signed across a saturated window.
 

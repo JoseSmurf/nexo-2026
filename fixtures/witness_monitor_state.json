@@ -1,0 +1,12 @@
+{
+  "schema": "nexo_witness_monitor_state_v1",
+  "policy_fingerprint": "518479ce397428670fbc3883dcc6025cc8bc98d58ef370d7ac437bf2b5b41e61",
+  "anchor_root_public_key_hex": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+  "last_tip_record_hash": "e9f9d76f205895e051e182d3d1bd64605e9a2fda73cf88e3f1714901a8716db1",
+  "last_record_count": 2,
+  "last_absolute_height": 2,
+  "last_observed_at_utc_ms": 1771845408900,
+  "quorum_witness_key_ids": [
+    "aa3a846ab2c0f60c6b0e089a3f778ae8"
+  ]
+}

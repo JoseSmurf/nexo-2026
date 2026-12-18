@@ -1,0 +1,36 @@
+{
+  "schema": "nexo_witness_equivocation_v1",
+  "witness_public_key_hex": "d54207da194977dcf46adbfec2bc2e75b52d5a8a42184fedfdc00024f0e3e8da",
+  "witness_key_id": "aa3a846ab2c0f60c6b0e089a3f778ae8",
+  "first": {
+    "schema": "nexo_anchor_witness_cosignature_v1",
+    "tip_record_hash": "e46883433625c188fb890cb78e9df4c6ac208c36f760f5de0060c956874a14a2",
+    "record_count": 2,
+    "absolute_height": 2,
+    "algorithm_id": "ed25519",
+    "anchor_public_key_hex": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+    "anchor_signature_hex": "2e606f015776b4af02255454c397aeadc1b49578b93271d0c58955b5abdf65d70529e783aac2c00c0ed9e94330c1b47d1d7c4ec0306a1a254a257d2116110804",
+    "previous_record_count": 0,
+    "previous_absolute_height": 0,
+    "witness_public_key_hex": "d54207da194977dcf46adbfec2bc2e75b52d5a8a42184fedfdc00024f0e3e8da",
+    "witness_key_id": "aa3a846ab2c0f60c6b0e089a3f778ae8",
+    "witnessed_at_utc_ms": 1771845408900,
+    "signature_hex": "66c41db669627485e5786ae2ebf7ddad4d93f313ef7b0c132679af469fd2ce85b7ccf5660d7dab22270e3fd96a98398029c8e10572fb8a49c9402e50560ea60c"
+  },
+  "second": {
+    "schema": "nexo_anchor_witness_cosignature_v1",
+    "tip_record_hash": "e9f9d76f205895e051e182d3d1bd64605e9a2fda73cf88e3f1714901a8716db1",
+    "record_count": 2,
+    "absolute_height": 2,
+    "algorithm_id": "ed25519",
+    "anchor_public_key_hex": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+    "anchor_signature_hex": "bfe3cfcd553a179f4d4b62b2fd0a47a181688f6762e4cce1ced786dced0c533bca585830fab07a797198945b64814c55e38e8bbac7d0a62265a1b8919715380b",
+    "previous_record_count": 1,
+    "previous_absolute_height": 1,
+    "previous_tip_record_hash": "fa75306f29d04f6aafcec77d7dfceb7b44386284e87df8b8c51f5071d01d663f",
+    "witness_public_key_hex": "d54207da194977dcf46adbfec2bc2e75b52d5a8a42184fedfdc00024f0e3e8da",
+    "witness_key_id": "aa3a846ab2c0f60c6b0e089a3f778ae8",
+    "witnessed_at_utc_ms": 1771845407900,
+    "signature_hex": "896158e2e0f98f5b0037eb125442aa43399e8709b93dbaa5e0b97dcb726e1418505b3f622165955e72bf58dae71df0021978226348c4aa85cfe38bd6e277e804"
+  }
+}

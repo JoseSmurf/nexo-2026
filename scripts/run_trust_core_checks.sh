@@ -51,9 +51,14 @@ if [[ -n "${ZIG_CMD}" ]]; then
   # against root/witness keys supplied from outside the files.
   echo "run_trust_core_checks: anchor/witness fixture drift + Zig CLI"
   "${CARGO_CMD}" run --quiet --bin gen_zig_fixtures
-  git diff --exit-code -- fixtures/anchor_direct.json fixtures/anchor_legacy.json fixtures/anchor_rotated.json fixtures/witness_genesis.json fixtures/witness_growth.json
+  git diff --exit-code -- fixtures/anchor_direct.json fixtures/anchor_legacy.json fixtures/anchor_rotated.json fixtures/witness_genesis.json fixtures/witness_growth.json fixtures/witness_policy.json fixtures/witness_equivocation.json fixtures/witness_monitor_state.json
   (cd tools/zig && "${ZIG_CMD}" build run -- verify --require-chain ../../fixtures/audit_chain_sample.jsonl --anchor ../../fixtures/anchor_rotated.json --root-key-hex ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c)
   (cd tools/zig && "${ZIG_CMD}" build run -- verify --require-chain ../../fixtures/audit_chain_sample.jsonl --anchor ../../fixtures/anchor_direct.json --root-key-hex ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c --witness ../../fixtures/witness_growth.json --witness-key-hex d54207da194977dcf46adbfec2bc2e75b52d5a8a42184fedfdc00024f0e3e8da)
+  # Verifier-chosen policy: quorum/freshness, monitor observation and
+  # portable equivocation evidence, all offline under the fixture policy.
+  (cd tools/zig && "${ZIG_CMD}" build run -- verify-policy --policy ../../fixtures/witness_policy.json --anchor ../../fixtures/anchor_direct.json --tip e9f9d76f205895e051e182d3d1bd64605e9a2fda73cf88e3f1714901a8716db1 --count 2 --now-utc-ms 1771845408900 ../../fixtures/witness_growth.json)
+  (cd tools/zig && "${ZIG_CMD}" build run -- verify-monitor --policy ../../fixtures/witness_policy.json --state ../../fixtures/witness_monitor_state.json --anchor ../../fixtures/anchor_direct.json --tip e9f9d76f205895e051e182d3d1bd64605e9a2fda73cf88e3f1714901a8716db1 --count 2 --now-utc-ms 1771845408900 ../../fixtures/witness_growth.json)
+  (cd tools/zig && "${ZIG_CMD}" build run -- verify-equivocation --policy ../../fixtures/witness_policy.json ../../fixtures/witness_equivocation.json)
 else
   if [[ "${NEXO_ALLOW_MISSING_ZIG:-0}" == "1" ]]; then
     echo "run_trust_core_checks: zig not found in PATH, skipping zig build test (NEXO_ALLOW_MISSING_ZIG=1)"

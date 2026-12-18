@@ -626,6 +626,84 @@ pub fn verify_witness_cosignature(
         }
         _ => {}
     }
+    verify_witness_cosignature_signature(cosignature, expected_witness_key)
+}
+
+/// Verify only the co-signature's own signature and internal shape
+/// (schema, algorithm seam, previous-state rules, key_id) against the
+/// expected witness key, without an anchor to bind to. This is what
+/// portable equivocation evidence needs: each conflicting statement
+/// must be attributable to the witness key on its own. It does not
+/// prove the co-signature belongs to any presented anchor; that
+/// binding is [`verify_witness_cosignature`].
+pub fn verify_witness_cosignature_signature(
+    cosignature: &WitnessCosignature,
+    expected_witness_key: &VerifyingKey,
+) -> Result<(), String> {
+    if cosignature.schema != WITNESS_COSIGNATURE_SCHEMA {
+        return Err(format!(
+            "unknown witness cosignature schema: {}",
+            cosignature.schema
+        ));
+    }
+    validate_algorithm_id(cosignature.algorithm_id.as_deref())?;
+    if cosignature.record_count == 0 {
+        return Err("witness cosignature names an empty chain".to_string());
+    }
+    if cosignature.previous_record_count > cosignature.record_count {
+        return Err("witness cosignature claims consistency from the future".to_string());
+    }
+    if let (Some(height), Some(previous)) = (
+        cosignature.absolute_height,
+        cosignature.previous_absolute_height,
+    ) {
+        if previous > height {
+            return Err("witness cosignature claims consistency from the future".to_string());
+        }
+        if previous == 0 && cosignature.previous_tip_record_hash.is_some() {
+            return Err("witness cosignature names a tip before genesis".to_string());
+        }
+        if previous > 0 && cosignature.previous_tip_record_hash.is_none() {
+            return Err("witness cosignature is missing its previous tip".to_string());
+        }
+        if previous == height
+            && cosignature.previous_tip_record_hash.as_deref()
+                != Some(cosignature.tip_record_hash.as_str())
+        {
+            return Err(
+                "witness cosignature claims same-height consistency to a different tip".to_string(),
+            );
+        }
+    }
+    let height_grew = matches!(
+        (
+            cosignature.absolute_height,
+            cosignature.previous_absolute_height
+        ),
+        (Some(height), Some(previous)) if previous < height
+    );
+    match (
+        cosignature.previous_record_count,
+        &cosignature.previous_tip_record_hash,
+    ) {
+        (0, None) => {}
+        (0, Some(_)) => {
+            return Err("witness cosignature names a tip before genesis".to_string());
+        }
+        (_, None) => {
+            return Err("witness cosignature is missing its previous tip".to_string());
+        }
+        (previous, Some(previous_tip))
+            if !height_grew
+                && previous == cosignature.record_count
+                && previous_tip != &cosignature.tip_record_hash =>
+        {
+            return Err(
+                "witness cosignature claims same-height consistency to a different tip".to_string(),
+            );
+        }
+        _ => {}
+    }
     let witness_key = parse_public_key_hex(&cosignature.witness_public_key_hex)
         .map_err(|reason| reason.replace("anchor public key", "witness public key"))?;
     if witness_key != *expected_witness_key {
