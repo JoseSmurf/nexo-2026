@@ -304,4 +304,18 @@ grep -Fq "Completude" "$ACCOUNTING_DOC" || { echo "Accounting doc missing comple
 grep -Fq "não substitui lei" "$ACCOUNTING_DOC" || { echo "Accounting doc missing does-not-replace-the-law limit"; exit 1; }
 echo "Verifiable-accounting consistency check passed."
 
+# Independence cover must not rot into inflation: README links it,
+# the page keeps the declared zero, first/last arrivals without
+# authority, the omission limit, and the creator-free experiment
+# as design, not fact. A cover claiming social independence is
+# red here, not in review.
+INDEPENDENCE_DOC="$ROOT_DIR/docs/NEXO_INDEPENDENCIA.md"
+[[ -f "$INDEPENDENCE_DOC" ]] || { echo "Missing doc: $INDEPENDENCE_DOC"; exit 1; }
+grep -Fq "docs/NEXO_INDEPENDENCIA.md" "$README_PATH" || { echo "README.md does not point at docs/NEXO_INDEPENDENCIA.md"; exit 1; }
+grep -Fq "0 testemunhas independentes reais" "$INDEPENDENCE_DOC" || { echo "Independence doc missing declared zero of independent witnesses"; exit 1; }
+grep -Fq "Reconhecimento não é" "$INDEPENDENCE_DOC" || { echo "Independence doc missing recognition-is-not-authority rule"; exit 1; }
+grep -Fq "limite da omissão" "$INDEPENDENCE_DOC" || { echo "Independence doc missing omission limit"; exit 1; }
+grep -Fq "desenho, não fato" "$INDEPENDENCE_DOC" || { echo "Independence doc missing experiment-as-design limit"; exit 1; }
+echo "Independence-cover consistency check passed."
+
 echo "README consistency check passed."
