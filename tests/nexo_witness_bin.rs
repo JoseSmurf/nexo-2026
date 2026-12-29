@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use ed25519_dalek::SigningKey;
-use syntax_engine::audit::anchor::ChainAnchor;
+use syntax_engine::audit::anchor::{key_id_for, to_hex, ChainAnchor};
 use syntax_engine::audit::witness::{verify_witness_cosignature, WitnessCosignature};
 use syntax_engine::audit_store::{AuditRecord, AuditStore};
 use syntax_engine::FinalDecision;
@@ -194,4 +194,63 @@ fn witness_binary_cosigns_growth_and_refuses_rewrite_and_cut() {
         "unexpected refusal: {stderr}"
     );
     assert!(!cut.cosignature_path().exists());
+}
+
+#[test]
+fn witness_binary_pubkey_prints_public_identity_without_seed_or_anchor() {
+    let witness = SigningKey::from_bytes(&[21; 32]);
+    let output = Command::new(env!("CARGO_BIN_EXE_nexo-witness"))
+        .arg("pubkey")
+        .env("NEXO_WITNESS_SIGNING_KEY_HEX", hex(&[21; 32]))
+        .env_remove("NEXO_WITNESS_SIGNING_KEY_FILE")
+        .env_remove("NEXO_WITNESS_ANCHOR_ROOT_PUBLIC_KEY_HEX")
+        .env_remove("NEXO_WITNESS_AUDIT_PATH")
+        .output()
+        .expect("run nexo-witness pubkey");
+    assert!(
+        output.status.success(),
+        "pubkey failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("pubkey stdout is utf8");
+    assert_eq!(
+        stdout,
+        format!(
+            "witness_public_key_hex={}\nwitness_key_id={}\n",
+            to_hex(witness.verifying_key().as_bytes()),
+            key_id_for(&witness.verifying_key())
+        )
+    );
+    assert!(
+        !stdout.contains(&hex(&[21; 32])),
+        "pubkey must never print the seed"
+    );
+
+    // No signing key: named refusal, nothing printed as identity.
+    let output = Command::new(env!("CARGO_BIN_EXE_nexo-witness"))
+        .arg("pubkey")
+        .env_remove("NEXO_WITNESS_SIGNING_KEY_HEX")
+        .env_remove("NEXO_WITNESS_SIGNING_KEY_FILE")
+        .output()
+        .expect("run nexo-witness pubkey without key");
+    assert!(!output.status.success(), "pubkey without key must refuse");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("witness signing key required"),
+        "unexpected refusal: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stdout.is_empty());
+
+    // Extra arguments are refused by name instead of ignored.
+    let output = Command::new(env!("CARGO_BIN_EXE_nexo-witness"))
+        .args(["pubkey", "--audit", "audit.jsonl"])
+        .env("NEXO_WITNESS_SIGNING_KEY_HEX", hex(&[21; 32]))
+        .output()
+        .expect("run nexo-witness pubkey with extra args");
+    assert!(!output.status.success(), "pubkey extra args must refuse");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("pubkey takes no arguments"),
+        "unexpected refusal: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

@@ -91,7 +91,11 @@ This pack is intentionally scoped to local, inspectable evidence. It does not cl
   - Production wiring is the separate `nexo-witness` binary (own key
     via `NEXO_WITNESS_SIGNING_KEY_HEX`/`_FILE`, anchor root via
     `NEXO_WITNESS_ANCHOR_ROOT_PUBLIC_KEY_HEX`), meant to run under a
-    different operator/schedule than the API. Cadence is enforced:
+    different operator/schedule than the API. `nexo-witness pubkey`
+    prints only `witness_public_key_hex`/`witness_key_id` from the
+    signing key (no chain, no anchor root, seed never printed), so a
+    stranger can register in a verifier policy before co-signing.
+    Cadence is enforced:
     growth since the last co-signature must stay within `--max-gap`
     (default half the 5,000-record retention window), and a chain
     already cut by retention is refused by name, never signed.
@@ -780,10 +784,10 @@ Use `.env.example` provider sections as the canonical reference for required var
   - `GET /security/status` (admin-gated)
 - Rule profiles include 9 jurisdictions/currencies/regulators.
 - Version: 1.6.1
-- Rust tests: 486
+- Rust tests: 487
 - Julia tests: 218
 - Zig tests: 40
-- Total tests: 744
+- Total tests: 745
 - The version above lives in `Cargo.toml` and the test counters are
   measured (`cargo test --all-features -- --list`, every Julia testset in
   `julia/test/runtests.jl`, `zig test src/verify.zig` in `tools/zig`);

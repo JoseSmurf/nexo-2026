@@ -49,10 +49,10 @@ verificador.
 Contadores medidos, nunca copiados: `scripts/check_readme_consistency.sh`
 falha se este apêndice, o README e a medição divergirem.
 
-- Rust tests: 486
+- Rust tests: 487
 - Julia tests: 218
 - Zig tests: 40
-- Total tests: 744
+- Total tests: 745
 
 | Número | Comando que reproduz |
 |---|---|

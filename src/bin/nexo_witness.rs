@@ -23,6 +23,12 @@
 //! (exactly one, 64 hex chars), and
 //! `NEXO_WITNESS_ANCHOR_ROOT_PUBLIC_KEY_HEX` (the anchor root key the
 //! witness trusts out of band; rotation is followed from there).
+//!
+//! `nexo-witness pubkey` prints only the witness public identity
+//! (`witness_public_key_hex` and `witness_key_id`) derived from the
+//! signing key, so an operator can register in a verifier's witness
+//! policy before the first co-signature. It needs no audit chain and
+//! no anchor root, signs nothing, and never prints the seed.
 
 use std::env;
 use std::fs;
@@ -31,7 +37,7 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ed25519_dalek::{SigningKey, VerifyingKey};
-use syntax_engine::audit::anchor::ChainAnchor;
+use syntax_engine::audit::anchor::{key_id_for, to_hex, ChainAnchor};
 use syntax_engine::audit::witness::{check_cadence, extension_for, AnchorWitness};
 use syntax_engine::audit_store::AuditRecord;
 
@@ -48,10 +54,11 @@ struct Config {
 }
 
 fn usage() -> &'static str {
-    "usage: nexo-witness --audit <path> [--anchor <path>] [--memory <path>] \
+    "usage: nexo-witness pubkey\n       \
+     nexo-witness --audit <path> [--anchor <path>] [--memory <path>] \
      [--cosignature <path>] [--retention <n>] [--max-gap <n>] [--now-utc-ms <n>]\n\
      keys via env: NEXO_WITNESS_SIGNING_KEY_HEX | NEXO_WITNESS_SIGNING_KEY_FILE, \
-     NEXO_WITNESS_ANCHOR_ROOT_PUBLIC_KEY_HEX"
+     NEXO_WITNESS_ANCHOR_ROOT_PUBLIC_KEY_HEX (co-signature only)"
 }
 
 fn sidecar(audit_path: &Path, suffix: &str) -> PathBuf {
@@ -188,6 +195,16 @@ fn load_anchor_root() -> Result<VerifyingKey, String> {
         .map_err(|_| "NEXO_WITNESS_ANCHOR_ROOT_PUBLIC_KEY_HEX is not a valid Ed25519 key".into())
 }
 
+fn run_pubkey() -> Result<String, String> {
+    let signing_key = load_signing_key()?;
+    let verifying_key = signing_key.verifying_key();
+    Ok(format!(
+        "witness_public_key_hex={}\nwitness_key_id={}",
+        to_hex(verifying_key.as_bytes()),
+        key_id_for(&verifying_key)
+    ))
+}
+
 fn read_records(path: &Path) -> Result<Vec<AuditRecord>, String> {
     let content = fs::read_to_string(path)
         .map_err(|err| format!("audit file cannot be read ({}): {err}", path.display()))?;
@@ -272,7 +289,16 @@ fn run(config: &Config) -> Result<String, String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
-    match parse_args(&args).and_then(|config| run(&config)) {
+    let result = if args.first().map(String::as_str) == Some("pubkey") {
+        if args.len() == 1 {
+            run_pubkey()
+        } else {
+            Err(format!("pubkey takes no arguments\n{}", usage()))
+        }
+    } else {
+        parse_args(&args).and_then(|config| run(&config))
+    };
+    match result {
         Ok(summary) => {
             println!("{summary}");
             ExitCode::SUCCESS

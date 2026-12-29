@@ -457,7 +457,10 @@ never silently forgets what it already co-signed.
 
 **Production wiring:** the separate `nexo-witness` binary (own key,
 anchor root trusted out of band) performs one co-signature run per
-invocation and is meant to run under a different operator/schedule
+invocation (`nexo-witness pubkey` prints only the witness public
+key hex and key_id for policy registration before the first
+co-signature; it signs nothing and never prints the seed) and is
+meant to run under a different operator/schedule
 than the API that appends and anchors; there is deliberately no HTTP
 endpoint, because a witness inside the operator's own API would be
 independence in costume. Cadence rule: growth since the last
