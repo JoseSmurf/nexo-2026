@@ -318,4 +318,19 @@ grep -Fq "limite da omissão" "$INDEPENDENCE_DOC" || { echo "Independence doc mi
 grep -Fq "desenho, não fato" "$INDEPENDENCE_DOC" || { echo "Independence doc missing experiment-as-design limit"; exit 1; }
 echo "Independence-cover consistency check passed."
 
+# Official-birth page must not rot into a birth announcement: README
+# links it, the page keeps the declared zero, the falsifiable
+# criterion, the rehearsal-is-not-crossing limit, and the schema id
+# shared with the experiment script. A rehearsal claiming adoption
+# is red here, not in review.
+BIRTH_DOC="$ROOT_DIR/docs/NEXO_NASCIMENTO_OFICIAL.md"
+[[ -f "$BIRTH_DOC" ]] || { echo "Missing doc: $BIRTH_DOC"; exit 1; }
+grep -Fq "docs/NEXO_NASCIMENTO_OFICIAL.md" "$README_PATH" || { echo "README.md does not point at docs/NEXO_NASCIMENTO_OFICIAL.md"; exit 1; }
+grep -Fq "0 testemunhas independentes reais" "$BIRTH_DOC" || { echo "Birth doc missing declared zero of independent witnesses"; exit 1; }
+grep -Fq "Critério de nascimento (falsificável)" "$BIRTH_DOC" || { echo "Birth doc missing falsifiable birth criterion"; exit 1; }
+grep -Fq "não conta como travessia" "$BIRTH_DOC" || { echo "Birth doc missing rehearsal-is-not-crossing limit"; exit 1; }
+grep -Fq "nexo_creator_absent_experiment_v1" "$BIRTH_DOC" || { echo "Birth doc missing nexo_creator_absent_experiment_v1"; exit 1; }
+grep -Fq "nexo_creator_absent_experiment_v1" "$ROOT_DIR/scripts/creator_absent_experiment.sh" || { echo "scripts/creator_absent_experiment.sh missing nexo_creator_absent_experiment_v1"; exit 1; }
+echo "Official-birth consistency check passed."
+
 echo "README consistency check passed."
